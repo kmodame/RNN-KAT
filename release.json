@@ -1,0 +1,28 @@
+{
+  "title": "GRU known-answer test generator",
+  "version": "0.9.0-beta",
+  "date_released": "2026-12-07",
+  "authors": [
+    {
+      "given_names": "Kofi",
+      "family_names": "Odame",
+      "orcid": "0000-0002-8519-2392",
+      "affiliation": "Dartmouth College"
+    }
+  ],
+  "nsf_award": "2221174",
+  "repo_url": "https://github.com/kmodame/RNN-KAT",
+  "pages_url": "https://kmodame.github.io/RNN-KAT/",
+  "concept_doi": "",
+  "abstract": "A single-file, offline web page that generates known-answer tests for analog and mixed-signal gated recurrent unit (GRU) circuits. Contrived weights turn a GRU into circuits with an exact, known response (a multiply-accumulate, a tanh, a sigmoid, a first-order filter, a recurrent copy or cascade). For each test the tool simulates the exact PyTorch GRU equations and exports PyTorch-compatible weights, test inputs, expected outputs and scripts that compare a device or model against them.",
+  "keywords": [
+    "gated recurrent unit",
+    "GRU",
+    "analog neural network",
+    "mixed-signal integrated circuits",
+    "hardware characterization",
+    "known-answer test",
+    "calibration",
+    "PyTorch"
+  ]
+}

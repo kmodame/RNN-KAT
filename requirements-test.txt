@@ -1,0 +1,5 @@
+numpy>=1.24
+pytest>=8
+playwright>=1.45
+# torch is installed separately in CI from the CPU-only index (much smaller than the default wheel):
+#   pip install torch --index-url https://download.pytorch.org/whl/cpu

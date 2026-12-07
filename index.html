@@ -1,0 +1,1207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GRU known-answer test generator: characterization of analog and mixed-signal GRU circuits</title>
+<meta name="description" content="Generates contrived GRU weights, test inputs and expected outputs (PyTorch-compatible) for pin-level known-answer characterization of analog and mixed-signal gated recurrent unit (GRU) hardware: MAC, state update, tanh, sigmoid and recurrent-path tests.">
+<meta name="keywords" content="GRU, gated recurrent unit, analog neural network, mixed-signal ASIC, known-answer test, characterization, calibration, PyTorch">
+<meta name="generator" content="GRU known-answer test generator 0.9.0-beta">
+<style>
+/* VOICE: engineering datasheet, exact and quiet.
+   IDEA: a test-vector sheet for a filter chip: global conditions strip, one panel per test.
+   PICTURE: the expected response itself (Bode, waveforms, transfer curve) is the picture.
+   COLOUR and TYPE: cobalt strip, white panels, pale cobalt zones; system sans for text, system monospace for numbers (no web fonts: the file runs offline).
+   LAYOUT: global strip, tab row, controls column left, figures right; stacks below 900px. */
+:root{color-scheme:light dark;--sans:system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;--monof:ui-monospace,'SF Mono',Menlo,Consolas,'DejaVu Sans Mono','Liberation Mono',monospace;
+--bg:light-dark(#f3f5fb,#0a0d18);--panel:light-dark(#ffffff,#121728);--zone:light-dark(#eef2ff,#182036);
+--ink:light-dark(#10131c,#e9ecf5);--mute:light-dark(#525b6e,#a3abc0);--line:light-dark(#d9deea,#283150);
+--accent:light-dark(#1240e0,#5b80ff);--strip:#1240e0;
+--s1:light-dark(#257de0,#338ced);--s2:light-dark(#f47230,#e76624);--sx:light-dark(#8a93a6,#77809a);--ref:light-dark(#10131c,#e9ecf5);
+--ok:light-dark(#18794e,#4cc38a);--bad:light-dark(#b42318,#ff7b6e);--warnbg:light-dark(#fff4e5,#2b2111)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 var(--sans);overflow-x:clip}
+h1,h2,h3{font-family:var(--sans);font-weight:600;margin:0;text-wrap:balance}
+.mono,code,pre,input.n{font-family:var(--monof)}
+pre{overflow-x:auto}
+.wrap{max-width:1360px;margin:0 auto;padding:0 max(3vw,16px)}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+.strip{background:var(--strip);color:#fff}
+.strip .wrap{display:flex;flex-wrap:wrap;gap:12px 32px;align-items:flex-end;justify-content:space-between;padding-block:22px}
+.strip h1{font-size:clamp(26px,3vw,34px);line-height:1.1}
+.strip p{margin:6px 0 0;max-width:68ch;color:#dfe6ff}
+.eq{font:13px/1.6 var(--monof);background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.25);border-radius:6px;padding:8px 12px;white-space:nowrap;overflow-x:auto;max-width:100%}
+.glob{background:var(--panel);border-bottom:1px solid var(--line)}
+.glob .wrap{display:flex;flex-wrap:wrap;gap:12px 28px;align-items:flex-end;padding-block:14px}
+.gf{display:flex;flex-direction:column;gap:4px}
+.gf label,.f>label,.fl{font-size:13px;font-weight:500}
+input.n,select.n{font-size:15px;min-height:40px;padding:0 10px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--ink);width:120px}
+input.n:focus-visible,button:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.gnote{font-size:13px;color:var(--mute);max-width:56ch}
+.tabs{display:flex;gap:4px;overflow-x:auto;border-bottom:1px solid var(--line);margin-top:18px}
+.tab{flex:none;font:500 14px var(--sans);min-height:44px;padding:0 14px;border:0;border-bottom:3px solid transparent;background:none;color:var(--mute);cursor:pointer}
+.tab[aria-selected=true]{color:var(--ink);border-bottom-color:var(--accent)}
+</style>
+<header class="strip"><div class="wrap">
+  <div><h1>GRU known-answer test generator</h1>
+  <p>Contrived weights turn a GRU into circuits with an exact, known answer: an adder, a tanh, a sigmoid, a first-order filter. Each tab builds those weights for your network size, simulates the exact PyTorch GRU equations, and packages weights, inputs and expected outputs.</p></div>
+  <div class="eq">h<sub>t</sub> = z⊙h<sub>t−1</sub> + (1−z)⊙h̃<sub>t</sub><br>h̃<sub>t</sub> = tanh(W<sub>h</sub>x<sub>t</sub> + b<sub>h</sub> + r⊙(U<sub>h</sub>h<sub>t−1</sub> + b<sub>hn</sub>))</div>
+</div></header>
+<section class="glob" aria-label="Shared parameters"><div class="wrap">
+  <div class="gf"><label for="gI">Inputs n_in</label><input class="n" id="gI" type="number" min="1" max="1024" step="1"></div>
+  <div class="gf"><label for="gH">Hidden units n_hidden</label><input class="n" id="gH" type="number" min="1" max="1024" step="1"></div>
+  <div class="gf"><label for="gFs">Sample rate (Hz)</label><input class="n" id="gFs" type="number" min="0.001" step="any"></div>
+  <div class="gnote" id="gNote"></div>
+</div></section>
+
+<style>
+.panel{display:grid;grid-template-columns:minmax(0,340px) minmax(0,1fr);gap:20px;padding-block:20px 48px}
+@media(max-width:900px){.panel{grid-template-columns:minmax(0,1fr)}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px}
+.col{display:flex;flex-direction:column;gap:16px}
+.card h2{font-size:17px;margin-bottom:4px}.card h3{font-size:15px}
+.sub{font-size:13px;color:var(--mute);margin:0}
+.f{display:flex;flex-direction:column;gap:4px;margin-top:12px}
+.f .row{display:flex;gap:8px;align-items:center}
+.f input.n,.f select.n{width:100%}
+.note{font-size:12.5px;color:var(--mute)}
+.seg{display:flex;flex-wrap:wrap;gap:6px}
+.seg button,.btn{font:500 13.5px var(--sans);min-height:40px;padding:0 12px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--ink);cursor:pointer}
+.seg button[aria-pressed=true]{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600;min-height:48px;width:100%}
+.btn:disabled{opacity:.5;cursor:default}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px}
+.kpi{background:var(--zone);border-radius:8px;padding:10px 12px}
+.kpi b{display:block;font:500 12.5px var(--sans);color:var(--mute)}
+.kpi span{font:500 17px var(--monof);white-space:nowrap}
+.fig{position:relative;height:280px}.fig.tall{height:300px}.fig.short{height:220px}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13px;color:var(--mute)}
+.legend i{display:inline-block;width:18px;height:0;border-top:2.5px solid;vertical-align:middle;margin-right:6px}
+.legend i.d{border-top-style:dashed;border-top-width:2px}
+.stat{font-size:13.5px;padding:8px 12px;border-radius:6px;background:var(--zone)}
+.stat.ok{color:var(--ok)}.stat.bad{color:var(--bad);background:var(--warnbg)}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font:13px var(--monof)}
+th,td{padding:5px 8px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
+th{font:500 12px var(--sans);color:var(--mute)}
+th:first-child,td:first-child{text-align:left}
+tr.on td{background:var(--zone)}
+td input.n{width:96px;min-height:34px;font-size:13px}
+.cur{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.cur input[type=range]{flex:1 1 200px;accent-color:var(--accent);min-height:32px}
+.files{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:6px;font-size:12.5px}
+.files div{border:1px solid var(--line);border-radius:6px;padding:6px 8px}
+.files code{font-size:12.5px;font-weight:500}
+.msg{font-size:13px;color:var(--mute);min-height:1.5em}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px}
+@media(max-width:700px){.two{grid-template-columns:minmax(0,1fr)}}
+</style>
+<main class="wrap">
+  <nav class="tabs" role="tablist" id="tabs" aria-label="Tests"></nav>
+  <div id="panel"></div>
+</main>
+<style>
+.foot{border-top:1px solid var(--line);background:var(--panel);margin-top:8px}
+.foot .wrap{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px 32px;padding-block:22px 28px;font-size:13px;color:var(--mute)}
+.foot h2{font-size:13px;color:var(--ink);margin-bottom:4px}
+.foot p{margin:0 0 6px}
+.foot a{color:var(--accent)}
+.foot code{font-size:12px;word-break:break-all}
+</style>
+<footer class="foot" id="about"><div class="wrap">
+  <!-- Release fields: each data-rel element is filled by tools/set_release.py from release.json. -->
+  <div><h2>Version</h2>
+    <p>GRU known-answer test generator <span class="mono" data-rel="version">0.9.0-beta</span>.</p>
+    <p class="doiref">DOI (all versions): <a data-rel="doi" href="https://doi.org/@@CONCEPT_DOI@@">@@CONCEPT_DOI@@</a></p>
+    <p>Source and issues: <a data-rel="repo" href="https://github.com/kmodame/RNN-KAT">https://github.com/kmodame/RNN-KAT</a></p></div>
+  <div><h2>How to cite</h2>
+    <p><span data-rel="authors">Kofi Odame</span> (<span data-rel="year">2026</span>). <i>GRU known-answer test generator</i> (version <span data-rel="version">0.9.0-beta</span>) [Software]. Zenodo.<span class="doiref"> <a data-rel="doi" href="https://doi.org/@@CONCEPT_DOI@@">https://doi.org/@@CONCEPT_DOI@@</a></span></p>
+    <p class="doiref">For exact reproducibility, cite the version DOI of the release you used, listed on the Zenodo record.</p></div>
+  <div><h2>License</h2>
+    <p>Code: MIT License. Documentation and generated README files: CC BY 4.0. Generated weights and signals carry no restrictions.</p>
+    <p>Runs entirely in your browser; nothing you enter is sent anywhere.</p></div>
+  <div><h2>Acknowledgment</h2>
+    <p>This material is based upon work supported by the U.S. National Science Foundation under Grant No. <span data-rel="award">2221174</span>. Any opinions, findings, and conclusions or recommendations expressed in this material are those of the author(s) and do not necessarily reflect the views of the National Science Foundation.</p></div>
+</div></footer>
+
+<script>
+{
+/* ---------- math + GRU reference (PyTorch equations, float64) ---------- */
+const sig = v => 1 / (1 + Math.exp(-v));
+const f32 = Math.fround;
+const TAU = 2 * Math.PI;
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const dB = g => 20 * Math.log10(Math.max(g, 1e-300));
+const wrapDeg = d => { d = ((d + 180) % 360 + 360) % 360 - 180; return d === -180 ? 180 : d; };
+const r10 = v => +(+v).toPrecision(10); // values as written to CSV
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmt = (v, d = 4) => (Math.abs(v) < 0.5 * 10 ** -d ? 0 : v).toFixed(d);
+const fsig = (v, p = 5) => { if (v === 0) return '0'; const a = Math.abs(v); return a >= 1e5 || a < 1e-3 ? v.toExponential(p - 1) : String(+v.toPrecision(p)); };
+const f32s = v => { if (v === 0) return '0'; for (let p = 1; p <= 9; p++) { const s = v.toPrecision(p); if (f32(+s) === v) return String(+s); } return String(v); };
+const GATES = ['r', 'z', 'h'];
+// Release fields, filled by tools/set_release.py from release.json.
+const TOOL_VERSION = '0.9.0-beta', TOOL_DOI = '@@CONCEPT_DOI@@', TOOL_URL = 'https://kmodame.github.io/RNN-KAT/';
+
+function emptyW(I, H) {
+  return { I, H, W: [0, 1, 2].map(() => new Float64Array(H * I)), U: [0, 1, 2].map(() => new Float64Array(H * H)),
+    b: [0, 1, 2].map(() => new Float64Array(H)), bhn: new Float64Array(H) };
+}
+const setW = (w, g, k, i, v) => { w.W[g][k * w.I + i] = f32(v); };
+const setU = (w, g, k, j, v) => { w.U[g][k * w.H + j] = f32(v); };
+const setB = (w, g, k, v) => { w.b[g][k] = f32(v); };
+
+// Exact GRU, PyTorch form (reset-after). Only units with any nonzero row are stepped; all others stay exactly 0.
+function simulate(w, cols, data, T) {
+  const { I, H } = w, rows = [];
+  for (let k = 0; k < H; k++) {
+    const wi = [0, 1, 2].map(g => { const l = []; for (let i = 0; i < I; i++) { const v = w.W[g][k * I + i]; if (v) l.push(i, v); } return l; });
+    const ui = [0, 1, 2].map(g => { const l = []; for (let j = 0; j < H; j++) { const v = w.U[g][k * H + j]; if (v) l.push(j, v); } return l; });
+    if (wi.some(l => l.length) || ui.some(l => l.length) || w.b[2][k] || w.bhn[k]) rows.push({ k, wi, ui, b: [w.b[0][k], w.b[1][k], w.b[2][k]], bhn: w.bhn[k] });
+  }
+  const x = new Float64Array(I), h = new Float64Array(H), hn = new Float64Array(H), out = {};
+  rows.forEach(r => { out[r.k] = new Float64Array(T); });
+  let maxArg = 0;
+  const dot = (l, v) => { let s = 0; for (let q = 0; q < l.length; q += 2) s += l[q + 1] * v[l[q]]; return s; };
+  for (let n = 0; n < T; n++) {
+    for (let c = 0; c < cols.length; c++) x[cols[c]] = data[c][n];
+    for (const r of rows) {
+      const rr = sig(r.b[0] + dot(r.wi[0], x) + dot(r.ui[0], h));
+      const zz = sig(r.b[1] + dot(r.wi[1], x) + dot(r.ui[1], h));
+      const arg = r.b[2] + dot(r.wi[2], x) + rr * (dot(r.ui[2], h) + r.bhn);
+      if (Math.abs(arg) > maxArg) maxArg = Math.abs(arg);
+      hn[r.k] = (1 - zz) * Math.tanh(arg) + zz * h[r.k];
+    }
+    for (const r of rows) { h[r.k] = hn[r.k]; out[r.k][n] = h[r.k]; }
+  }
+  return { out, active: rows.map(r => r.k), maxArg };
+}
+
+// least squares y ≈ a·cos(wn) + b·sin(wn) + c over [n0, N); returns amplitude, phase vs sin (deg), dc
+function fitSine(y, n0, w) {
+  const N = y.length; let cc = 0, ss = 0, cs = 0, c1 = 0, s1 = 0, m = 0, yc = 0, ys = 0, y1 = 0;
+  for (let i = n0; i < N; i++) { const c = Math.cos(w * i), s = Math.sin(w * i), v = y[i];
+    cc += c * c; ss += s * s; cs += c * s; c1 += c; s1 += s; m++; yc += v * c; ys += v * s; y1 += v; }
+  const A = [[cc, cs, c1], [cs, ss, s1], [c1, s1, m]], bb = [yc, ys, y1];
+  const det = M => M[0][0] * (M[1][1] * M[2][2] - M[1][2] * M[2][1]) - M[0][1] * (M[1][0] * M[2][2] - M[1][2] * M[2][0]) + M[0][2] * (M[1][0] * M[2][1] - M[1][1] * M[2][0]);
+  const D = det(A), col = j => A.map((r, i) => r.map((v, k) => (k === j ? bb[i] : v)));
+  const a = det(col(0)) / D, b = det(col(1)) / D, c = det(col(2)) / D;
+  return { amp: Math.hypot(a, b), ph: Math.atan2(a, b) * 180 / Math.PI, dc: c };
+}
+// first-order section (1−z)/(1 − a·e^{−jω}) → [magnitude, phase rad]
+const sect = (z, a, w) => { const re = 1 - a * Math.cos(w), im = a * Math.sin(w); return [(1 - z) / Math.hypot(re, im), -Math.atan2(im, re)]; };
+const logspace = (a, b, n) => n <= 1 ? [a] : Array.from({ length: n }, (_, i) => a * (b / a) ** (i / (n - 1)));
+const cutoff = (a, fs) => { // −3 dB point of (1−z)/(1−a e^{−jω}) relative to DC
+  if (a <= 0) return Infinity; const c = (1 + a * a - 2 * (1 - a) ** 2) / (2 * a); return c >= -1 && c <= 1 ? Math.acos(c) * fs / TAU : Infinity; };
+
+function parseList(s, max) {
+  const out = new Set();
+  String(s).split(/[\s,;]+/).forEach(t => { const m = t.match(/^(\d+)(?:-(\d+))?$/); if (!m) return;
+    const a = +m[1], b = m[2] === undefined ? a : +m[2]; for (let v = Math.min(a, b); v <= Math.max(a, b) && v < max; v++) out.add(v); });
+  return [...out].sort((a, b) => a - b);
+}
+
+/* ---------- zip + npy writers (stored, no compression) ---------- */
+const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+const crc32 = u => { let c = 0xFFFFFFFF; for (let i = 0; i < u.length; i++) c = CRC[(c ^ u[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+const enc = new TextEncoder();
+function zip(files) { // files: [{name, data: Uint8Array|string}]
+  const d = new Date(), time = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1),
+    date = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
+  const parts = [], central = []; let off = 0;
+  for (const f of files) {
+    const name = enc.encode(f.name), data = typeof f.data === 'string' ? enc.encode(f.data) : f.data, crc = crc32(data);
+    const lh = new DataView(new ArrayBuffer(30));
+    [[0, 0x04034b50, 4], [4, 20, 2], [6, 0x0800, 2], [8, 0, 2], [10, time, 2], [12, date, 2], [14, crc, 4], [18, data.length, 4], [22, data.length, 4], [26, name.length, 2], [28, 0, 2]]
+      .forEach(([o, v, n]) => n === 4 ? lh.setUint32(o, v, true) : lh.setUint16(o, v, true));
+    const ch = new DataView(new ArrayBuffer(46));
+    [[0, 0x02014b50, 4], [4, 20, 2], [6, 20, 2], [8, 0x0800, 2], [10, 0, 2], [12, time, 2], [14, date, 2], [16, crc, 4], [20, data.length, 4], [24, data.length, 4], [28, name.length, 2], [30, 0, 2], [32, 0, 2], [34, 0, 2], [36, 0, 2], [38, 0, 4], [42, off, 4]]
+      .forEach(([o, v, n]) => n === 4 ? ch.setUint32(o, v, true) : ch.setUint16(o, v, true));
+    parts.push(new Uint8Array(lh.buffer), name, data); central.push(new Uint8Array(ch.buffer), name);
+    off += 30 + name.length + data.length;
+  }
+  const csize = central.reduce((s, p) => s + p.length, 0), end = new DataView(new ArrayBuffer(22));
+  [[0, 0x06054b50, 4], [4, 0, 2], [6, 0, 2], [8, files.length, 2], [10, files.length, 2], [12, csize, 4], [16, off, 4], [20, 0, 2]]
+    .forEach(([o, v, n]) => n === 4 ? end.setUint32(o, v, true) : end.setUint16(o, v, true));
+  const all = [...parts, ...central, new Uint8Array(end.buffer)], out = new Uint8Array(all.reduce((s, p) => s + p.length, 0));
+  let p = 0; for (const a of all) { out.set(a, p); p += a.length; } return out;
+}
+function npy(shape, values) { // float32, C order
+  let hdr = "{'descr': '<f4', 'fortran_order': False, 'shape': (" + shape.join(', ') + (shape.length === 1 ? ',' : '') + '), }';
+  hdr += ' '.repeat((64 - (10 + hdr.length + 1) % 64) % 64) + '\n';
+  const head = new Uint8Array(10 + hdr.length); head.set([0x93, 78, 85, 77, 80, 89, 1, 0, hdr.length & 255, hdr.length >> 8]); head.set(enc.encode(hdr), 10);
+  const body = new Uint8Array(new Float32Array(values).buffer), out = new Uint8Array(head.length + body.length);
+  out.set(head); out.set(body, head.length); return out;
+}
+function npz(w) {
+  const { I, H } = w, ih = new Float32Array(3 * H * I), hh = new Float32Array(3 * H * H), bi = new Float32Array(3 * H), bh = new Float32Array(3 * H);
+  for (let g = 0; g < 3; g++) { ih.set(w.W[g], g * H * I); hh.set(w.U[g], g * H * H); bi.set(w.b[g], g * H); }
+  bh.set(w.bhn, 2 * H);
+  return zip([{ name: 'weight_ih_l0.npy', data: npy([3 * H, I], ih) }, { name: 'weight_hh_l0.npy', data: npy([3 * H, H], hh) },
+    { name: 'bias_ih_l0.npy', data: npy([3 * H], bi) }, { name: 'bias_hh_l0.npy', data: npy([3 * H], bh) }]);
+}
+
+/* ---------- package files ---------- */
+function weightCSVs(w) {
+  const { I, H } = w, files = [];
+  for (let g = 0; g < 3; g++) {
+    let s = 'unit,' + Array.from({ length: I }, (_, i) => 'x' + i).join(',') + '\n';
+    for (let k = 0; k < H; k++) { s += k; for (let i = 0; i < I; i++) s += ',' + f32s(w.W[g][k * I + i]); s += '\n'; }
+    files.push({ name: 'weights_csv/W_' + GATES[g] + '.csv', data: s });
+  }
+  for (let g = 0; g < 3; g++) {
+    let s = 'unit,' + Array.from({ length: H }, (_, j) => 'h' + j).join(',') + '\n';
+    for (let k = 0; k < H; k++) { s += k; for (let j = 0; j < H; j++) s += ',' + f32s(w.U[g][k * H + j]); s += '\n'; }
+    files.push({ name: 'weights_csv/U_' + GATES[g] + '.csv', data: s });
+  }
+  for (let g = 0; g < 3; g++) files.push({ name: 'weights_csv/b_' + GATES[g] + '.csv', data: 'unit,value\n' + Array.from(w.b[g], (v, k) => k + ',' + f32s(v)).join('\n') + '\n' });
+  files.push({ name: 'weights_csv/b_hn.csv', data: 'unit,value\n' + Array.from(w.bhn, (v, k) => k + ',' + f32s(v)).join('\n') + '\n' });
+  return files;
+}
+function nonzeros(w) {
+  const { I, H } = w, l = [];
+  for (let g = 0; g < 3; g++) for (let k = 0; k < H; k++) for (let i = 0; i < I; i++) { const v = w.W[g][k * I + i]; if (v) l.push(['W_' + GATES[g], k, 'x' + i, v]); }
+  for (let g = 0; g < 3; g++) for (let k = 0; k < H; k++) for (let j = 0; j < H; j++) { const v = w.U[g][k * H + j]; if (v) l.push(['U_' + GATES[g], k, 'h' + j, v]); }
+  for (let g = 0; g < 3; g++) for (let k = 0; k < H; k++) { const v = w.b[g][k]; if (v) l.push(['b_' + GATES[g], k, '', v]); }
+  for (let k = 0; k < H; k++) if (w.bhn[k]) l.push(['b_hn', k, '', w.bhn[k]]);
+  return l;
+}
+function signalCSVs(R) {
+  let xs = 'segment,n,' + R.cols.map(i => 'x' + i).join(',') + '\n', hs = 'segment,n,' + R.obs.map(k => 'h' + k).join(',') + '\n';
+  R.segs.forEach((s, si) => {
+    for (let n = 0; n < s.T; n++) {
+      xs += si + ',' + n; for (const d of s.data) xs += ',' + d[n]; xs += '\n';
+      hs += si + ',' + n; for (const k of R.obs) hs += ',' + r10(s.out[k][n]); hs += '\n';
+    }
+  });
+  return [{ name: 'input_x.csv', data: xs }, { name: 'expected_h.csv', data: hs }];
+}
+
+const RUN_TEST = String.raw`#!/usr/bin/env python3
+"""Known-answer test runner for a PyTorch GRU (generated by the GRU known-answer test generator).
+
+Usage:
+  python run_test.py                     # load weights.npz into torch.nn.GRU, run input_x.csv, compare with expected_h.csv
+  python run_test.py my_output.csv       # compare your own captured output (same columns as expected_h.csv)
+  python run_test.py my_output.csv --tol 1e-3
+
+Needs numpy, plus torch for the first form.
+"""
+import sys
+import numpy as np
+
+
+def read_csv(path):
+    with open(path) as f:
+        head = f.readline().strip().split(",")
+    data = np.loadtxt(path, delimiter=",", skiprows=1, ndmin=2)
+    return head, data
+
+
+def load_gru(path="weights.npz"):
+    import torch
+    d = np.load(path)
+    n_in, n_hidden = d["weight_ih_l0"].shape[1], d["weight_hh_l0"].shape[1]
+    gru = torch.nn.GRU(input_size=n_in, hidden_size=n_hidden, batch_first=True)
+    gru.load_state_dict({k: torch.from_numpy(d[k]) for k in gru.state_dict()})
+    return gru.double(), n_in, n_hidden
+
+
+def main():
+    args = sys.argv[1:]
+    tol = None
+    if "--tol" in args:
+        i = args.index("--tol")
+        tol = float(args[i + 1])
+        del args[i:i + 2]
+    xh, X = read_csv("input_x.csv")
+    eh, E = read_csv("expected_h.csv")
+    in_cols = [int(c[1:]) for c in xh[2:]]
+    out_cols = [int(c[1:]) for c in eh[2:]]
+    segments = np.unique(E[:, 0]).astype(int)
+    worst, worst_other = 0.0, 0.0
+
+    if args:  # compare a captured output file
+        tol = 1e-3 if tol is None else tol
+        dh, D = read_csv(args[0])
+        idx = [dh.index(c) for c in eh]
+        D = D[:, idx]
+        if D.shape != E.shape:
+            sys.exit("FAIL: %s has %d rows, expected %d" % (args[0], D.shape[0], E.shape[0]))
+        for s in segments:
+            m = E[:, 0] == s
+            err = np.abs(D[m, 2:] - E[m, 2:]).max()
+            worst = max(worst, err)
+            print("segment %d: max |error| = %.3g" % (s, err))
+    else:  # run the GRU in PyTorch
+        import torch
+        tol = 1e-6 if tol is None else tol
+        gru, n_in, n_hidden = load_gru()
+        print("Loaded weights.npz into torch.nn.GRU(input_size=%d, hidden_size=%d)" % (n_in, n_hidden))
+        others = [k for k in range(n_hidden) if k not in out_cols]
+        for s in segments:
+            mx, me = X[:, 0] == s, E[:, 0] == s
+            x = np.zeros((1, int(mx.sum()), n_in))
+            x[0][:, in_cols] = X[mx, 2:]
+            with torch.no_grad():
+                y = gru(torch.from_numpy(x))[0][0].numpy()
+            err = np.abs(y[:, out_cols] - E[me, 2:]).max()
+            other = np.abs(y[:, others]).max() if others else 0.0
+            worst, worst_other = max(worst, err), max(worst_other, other)
+            print("segment %d: max |error| = %.3g, max |h| of the other %d units = %.3g" % (s, err, len(others), other))
+    ok = worst <= tol and worst_other <= tol
+    print("%s (tolerance %g)" % ("PASS" if ok else "FAIL", tol))
+    sys.exit(0 if ok else 1)
+
+
+if __name__ == "__main__":
+    main()
+`;
+
+const FIT_TAU = String.raw`#!/usr/bin/env python3
+"""Gate sigmoid extraction from step responses (generated by the GRU known-answer test generator).
+
+Each record (segment) holds x1 (gate input) at one level and steps x2 from 0 to s.
+  Update mode: the rise time constant gives z = sigmoid(w*x1 + b).
+  Reset mode:  the settled level gives r = (atanh(h_inf) - s) / h_inf.
+Either way u = logit(gate) against x1 should be a straight line with slope w and intercept b.
+The u column is the main estimate: discrete time, the area method (exact: 1/(1-z) = 1 + e^u samples);
+continuous time, the log-slope fit where the rise is long enough, else the area method; reset mode, the settled level.
+
+Usage:
+  python fit_tau.py                                # fit expected_h.csv: recovers w and b (checks the method)
+  python fit_tau.py captured.csv                   # fit your device's output (same layout as expected_h.csv)
+  python fit_tau.py captured.csv --ct              # continuous-time circuit, tau0 estimated from the fastest record
+  python fit_tau.py captured.csv --ct --tau0 1e-3  # continuous time with a known tau0 in seconds
+  python fit_tau.py captured.csv --tol 0.05        # tolerance on u (default 0.01 for expected_h.csv, 0.05 otherwise)
+
+In --ct mode, sample fast enough that the fastest rise spans several samples.
+Writes fit_results.csv. Needs numpy only.
+"""
+import sys
+import json
+import numpy as np
+
+
+def read_csv(path):
+    with open(path) as f:
+        head = f.readline().strip().split(",")
+    return head, np.loadtxt(path, delimiter=",", skiprows=1, ndmin=2)
+
+
+def logit(p):
+    return float(np.log(p / (1 - p))) if 0 < p < 1 else float("nan")
+
+
+def step_fit(y, n_step, iters=10):
+    """One step record. y: h over the whole segment, n_step: first sample with x2 = s.
+    h0 is the mean before the step. h_inf starts at the last sample and is corrected by the
+    fitted exponential tail. tau_slope: log-slope fit over the 10-90% rise (nan if it has
+    fewer than 3 samples). tau_area: sum of (h_inf - h)/(h_inf - h0) from the sample before
+    the step, plus the fitted tail. Both in samples."""
+    h0 = float(y[:n_step].mean()) if n_step > 0 else 0.0
+    r = np.concatenate([[h0], y[n_step:]])  # r[0] is the state just before the step (m = -1)
+    m = np.arange(len(r)) - 1.0
+    h_inf, tau_s, z, e_end = float(r[-1]), float("nan"), 0.0, 0.0
+    for _ in range(iters):
+        d = h_inf - h0
+        if d == 0:
+            break
+        e = (h_inf - r) / d
+        win = (e >= 0.1) & (e <= 0.9)
+        if win.sum() < 3:
+            tau_s, z, e_end = float("nan"), 0.0, 0.0
+            break
+        sl, ic = np.polyfit(m[win], np.log(e[win]), 1)
+        if sl >= 0:
+            tau_s, z, e_end = float("nan"), 0.0, 0.0
+            break
+        tau_s, z = -1.0 / sl, float(np.exp(sl))
+        e_end = float(np.exp(ic + sl * m[-1]))
+        h_inf = float(r[-1]) + e_end * d
+    d = h_inf - h0
+    area = float(((h_inf - r) / d).sum()) if d else float("nan")
+    if 0 < z < 1:
+        area += e_end * z / (1 - z)
+    return {"h0": h0, "h_inf": h_inf, "tau_slope": tau_s, "tau_area": area}
+
+
+def fixed_point(s, r):
+    """h = tanh(s + r h), the settled state in reset mode."""
+    h = np.tanh(s)
+    for _ in range(200):
+        t = np.tanh(s + r * h)
+        hn = h - (h - t) / (1 - r * (1 - t * t))
+        if abs(hn - h) < 1e-15:
+            return float(hn)
+        h = hn
+    return float(h)
+
+
+def main():
+    args = sys.argv[1:]
+    ct = "--ct" in args
+    if ct:
+        args.remove("--ct")
+    opts = {}
+    for name in ("--tau0", "--tol"):
+        if name in args:
+            i = args.index(name)
+            opts[name] = float(args[i + 1])
+            del args[i:i + 2]
+    with open("test.json") as f:
+        cfg = json.load(f)
+    path = args[0] if args else "expected_h.csv"
+    tol = opts.get("--tol", 0.05 if args else 0.01)
+    reset = cfg["mode"] == "reset"
+    fs, w, b = cfg["sample_rate_hz"], cfg["w"], cfg["b"]
+    xh, X = read_csv("input_x.csv")
+    hh, Y = read_csv(path)
+    cg, cs = xh.index("x%d" % cfg["gate_input"]), xh.index("x%d" % cfg["step_input"])
+    ch = hh.index("h%d" % cfg["unit"])
+
+    rows = []
+    for seg in np.unique(X[:, 0]).astype(int):
+        mx, my = X[:, 0] == seg, Y[:, 0] == seg
+        x2, y = X[mx, cs], Y[my, ch]
+        if len(y) != len(x2):
+            sys.exit("FAIL: segment %d of %s has %d samples, expected %d" % (seg, path, len(y), len(x2)))
+        n_step = int(np.argmax(x2 != 0))
+        s, x1 = float(x2[n_step]), float(X[mx, cg][0])
+        u_exp = w * x1 + b
+        g_exp = 1 / (1 + np.exp(-u_exp))
+        row = dict(segment=seg, x1=x1, s=s, n_step=n_step, u_expected=u_exp,
+                   pre_max_abs_h=float(np.abs(y[:n_step]).max()) if n_step else 0.0)
+        row.update(step_fit(y, n_step))
+        row["h_inf_expected"] = fixed_point(s, g_exp) if reset else float(np.tanh(s))
+        rows.append(row)
+
+    tau0 = None
+    if reset:
+        for r in rows:
+            hi = r["h_inf"]
+            g = (np.arctanh(hi) - r["s"]) / hi if 0 < abs(hi) < 1 else float("nan")
+            r["gate"], r["u"], r["u_area"], r["u_slope"] = g, logit(g), float("nan"), float("nan")
+    elif not ct:  # discrete time: area tau = 1/(1-z) = 1 + e^u samples; log-slope tau = -1/ln z
+        for r in rows:
+            ta, ts = r["tau_area"], r["tau_slope"]
+            r["gate"] = 1 - 1 / ta if ta > 0 else float("nan")
+            r["u"] = r["u_area"] = float(np.log(ta - 1)) if ta > 1 else float("nan")
+            r["u_slope"] = logit(float(np.exp(-1 / ts))) if np.isfinite(ts) and ts > 0 else float("nan")
+    else:  # continuous time: tau = tau0 (1 + e^u)
+        # Log-slope tau does not depend on where the step falls between samples, so it is the primary
+        # estimate; the area method (trapezoid, half a sample removed) fills in where it is unavailable.
+        ta = np.array([(r["tau_area"] - 0.5) / fs for r in rows])
+        ts = np.array([r["tau_slope"] / fs for r in rows])
+        tp = np.where(np.isfinite(ts), ts, ta)
+        xs = np.array([r["x1"] for r in rows])
+        tau0 = opts.get("--tau0")
+        if tau0 is None:  # start from the fastest record, then remove its own e^u share
+            i0 = int(np.nanargmin(tp))
+            tau0 = tp[i0]
+            for _ in range(50):
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    u = np.log(tp / tau0 - 1)
+                ok = np.isfinite(u)
+                if np.unique(xs[ok]).size < 2:
+                    break
+                p = np.polyfit(xs[ok], u[ok], 1)
+                tau0 = tp[i0] / (1 + np.exp(np.polyval(p, xs[i0])))
+        with np.errstate(divide="ignore", invalid="ignore"):
+            u, ua, us = np.log(tp / tau0 - 1), np.log(ta / tau0 - 1), np.log(ts / tau0 - 1)
+        for r, a, uu, aa, vv in zip(rows, tp, u, ua, us):
+            r["u"], r["u_area"], r["u_slope"] = float(uu), float(aa), float(vv)
+            r["gate"] = 1 - tau0 / a if a > 0 else float("nan")
+
+    g = "r" if reset else "z"
+    print("Mode: %s, %s, file %s" % ("reset gate (r from the settled level)" if reset else "update gate (z from the time constant)",
+                                    "continuous time" if ct and not reset else "discrete time", path))
+    print("%4s %9s %8s %9s %9s %9s %9s %9s %10s %10s" % ("seg", "x1", "s", "u_exp", "u", "u_area", "u_slope", g, "h_inf", "h_inf_exp"))
+    for r in rows:
+        print("%4d %9.4g %8.4g %9.4f %9.4f %9.4f %9.4f %9.5f %10.6f %10.6f" % (
+            r["segment"], r["x1"], r["s"], r["u_expected"], r["u"], r["u_area"], r["u_slope"], r["gate"], r["h_inf"], r["h_inf_expected"]))
+    print()
+    x1 = np.array([r["x1"] for r in rows])
+    u = np.array([r["u"] for r in rows])
+    ue = np.array([r["u_expected"] for r in rows])
+    ok = np.isfinite(u)
+    if np.unique(x1[ok]).size >= 2:
+        p1 = np.polyfit(x1[ok], u[ok], 1)
+        print("Line fit u = w*x1 + b:  w = %.6g (expected %.6g),  b = %.6g (expected %.6g)" % (p1[0], w, p1[1], b))
+        print("  slope error points to the W multiplier, offset to the bias")
+        if np.unique(x1[ok]).size >= 3:
+            print("Curvature (quadratic coefficient): %.3g  (0 for an ideal sigmoid)" % np.polyfit(x1[ok], u[ok], 2)[0])
+        print("Largest residual from the fitted line: %.3g" % np.abs(u[ok] - np.polyval(p1, x1[ok])).max())
+    spreads = [np.ptp(u[(x1 == v) & ok]) for v in np.unique(x1) if ((x1 == v) & ok).sum() >= 2]
+    if spreads:
+        print("Largest spread of u across step sizes at one x1: %.3g  (%s)" % (
+            max(spreads), "r should not depend on s" if reset else "tau must not depend on s; if it does, the nonlinearity is in the state node or multiplier"))
+    if not reset:
+        lk = [r["h_inf"] / r["h_inf_expected"] for r in rows]
+        print("h_inf / tanh(s): %.5f ... %.5f  (below 1 at high z points to leakage)" % (min(lk), max(lk)))
+    print("Largest |h| before the step: %.3g  (should be 0; a glitch or drift points to gate-to-state coupling)" % max(r["pre_max_abs_h"] for r in rows))
+    if tau0 is not None:
+        print("tau0 = %.6g s" % tau0)
+
+    cols = ["segment", "x1", "s", "n_step", "u_expected", "u", "u_area", "u_slope", "gate", "tau_slope", "tau_area", "h0", "h_inf", "h_inf_expected", "pre_max_abs_h"]
+    with open("fit_results.csv", "w") as f:
+        f.write(",".join(cols) + "\n")
+        for r in rows:
+            f.write(",".join("%.10g" % r[c] for c in cols) + "\n")
+    print("Wrote fit_results.csv (tau_slope and tau_area in samples)")
+
+    worst = float(np.abs(u - ue).max()) if ok.all() else float("inf")
+    passed = worst <= tol
+    print("%s: max |u - (w*x1 + b)| = %.3g (tolerance %g)" % ("PASS" if passed else "FAIL", worst, tol))
+    sys.exit(0 if passed else 1)
+
+
+if __name__ == "__main__":
+    main()
+`;
+
+/* ---------- sigmoid test helpers ---------- */
+const logit = p => (p > 0 && p < 1 ? Math.log(p / (1 - p)) : NaN);
+const mulberry = a => () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+const fixedPt = (s, r) => { let h = Math.tanh(s); for (let i = 0; i < 200; i++) { const t = Math.tanh(s + r * h), hn = h - (h - t) / (1 - r * (1 - t * t)); if (Math.abs(hn - h) < 1e-15) return hn; h = hn; } return h; };
+// Same algorithm as fit_tau.py: h0 = mean before the step; h∞ from the last sample plus the fitted exponential tail;
+// log-slope over the 10–90% rise; area = Σ (h∞ − h)/(h∞ − h0) from the sample before the step, plus the tail. Samples.
+function stepFit(y, nStep) {
+  let h0 = 0; if (nStep > 0) { for (let n = 0; n < nStep; n++) h0 += y[n]; h0 /= nStep; }
+  const M = y.length - nStep + 1, r = new Float64Array(M); r[0] = h0; for (let j = 1; j < M; j++) r[j] = y[nStep + j - 1];
+  let hinf = r[M - 1], tauS = NaN, z = 0, eEnd = 0, sl = NaN, ic = NaN;
+  for (let it = 0; it < 10; it++) {
+    const d = hinf - h0; if (!d) break;
+    let n = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+    for (let j = 0; j < M; j++) { const e = (hinf - r[j]) / d; if (e >= 0.1 && e <= 0.9) { const x = j - 1, v = Math.log(e); n++; sx += x; sy += v; sxx += x * x; sxy += x * v; } }
+    const s1 = n >= 3 ? (n * sxy - sx * sy) / (n * sxx - sx * sx) : NaN;
+    if (!(s1 < 0)) { tauS = NaN; z = 0; eEnd = 0; sl = ic = NaN; break; }
+    sl = s1; ic = (sy - sl * sx) / n; tauS = -1 / sl; z = Math.exp(sl); eEnd = Math.exp(ic + sl * (M - 2)); hinf = r[M - 1] + eEnd * d;
+  }
+  const d = hinf - h0; let area = 0; if (d) for (let j = 0; j < M; j++) area += (hinf - r[j]) / d; else area = NaN;
+  if (z > 0 && z < 1) area += eEnd * z / (1 - z);
+  return { h0, hinf, tauS, tauA: area, sl, ic };
+}
+const stepCol = j => ['var(--s1)', 'var(--s2)', 'var(--sx)'][Math.min(j, 2)];
+
+function readme(G, T, P, R) {
+  const { I, H } = R.w, nz = nonzeros(R.w), q = '`';
+  const L = [];
+  L.push('# GRU known-answer test: ' + T.name, '', T.catches, '',
+    '- Network: n_in = ' + I + ', n_hidden = ' + H + ', one layer, sample rate ' + G.fs + ' Hz',
+    '- Generated ' + new Date().toString() + ' by the GRU known-answer test generator ' + TOOL_VERSION + ' (' + TOOL_URL + (TOOL_DOI.startsWith('@@') ? '' : ', https://doi.org/' + TOOL_DOI) + ')', '');
+  L.push('## Equations (PyTorch ' + q + 'torch.nn.GRU' + q + ' form)', '', '```',
+    'r_t  = sigmoid(W_r x_t + b_r + U_r h_(t-1))',
+    'z_t  = sigmoid(W_z x_t + b_z + U_z h_(t-1))',
+    'h~_t = tanh(W_h x_t + b_h + r_t * (U_h h_(t-1) + b_hn))',
+    'h_t  = z_t * h_(t-1) + (1 - z_t) * h~_t        (h_(-1) = 0)', '```', '',
+    'z weights the previous state (PyTorch and Keras convention). If your implementation uses h_t = (1-z) h_(t-1) + z h~_t, negate every b_z value and every W_z and U_z entry.', '',
+    'The reset gate is applied after U_h (PyTorch, Keras ' + q + 'reset_after=True' + q + '). ' + (R.resetNote || 'In this test b_hn = 0 and r is either irrelevant or about 1 wherever it multiplies a state, so a reset-before implementation (U_h (r * h)) gives the same answer within the tolerance below.'), '');
+  L.push('## Test', '', ...R.readme, '');
+  L.push('## Nonzero parameters', '', 'Every parameter not listed here is exactly 0.', '', '| Tensor | Row (unit) | Column | Value (float32) |', '|---|---|---|---|',
+    ...nz.slice(0, 400).map(([t, k, c, v]) => '| ' + t + ' | ' + k + ' | ' + (c || '—') + ' | ' + f32s(v) + ' |'));
+  if (nz.length > 400) L.push('', '(' + (nz.length - 400) + ' more; see the CSV files.)');
+  L.push('', '## Files', '',
+    '| File | Contents |', '|---|---|',
+    '| ' + q + 'weights.npz' + q + ' | PyTorch state_dict as NumPy arrays (float32). Keys: weight_ih_l0 (3H×I), weight_hh_l0 (3H×H), bias_ih_l0 (3H), bias_hh_l0 (3H). |',
+    '| ' + q + 'weights_csv/W_r.csv, W_z.csv, W_h.csv' + q + ' | Input weights, ' + H + ' rows × ' + I + ' columns. Row = unit k (destination), column x_i = input i. |',
+    '| ' + q + 'weights_csv/U_r.csv, U_z.csv, U_h.csv' + q + ' | Recurrent weights, ' + H + ' rows × ' + H + ' columns. Row = unit k (destination), column h_j = previous state of unit j (source). |',
+    '| ' + q + 'weights_csv/b_r.csv, b_z.csv, b_h.csv, b_hn.csv' + q + ' | Biases, one row per unit. |',
+    '| ' + q + 'input_x.csv' + q + ' | Test input. Columns: segment, n (sample index), then one column per driven input x_i. Inputs not listed are held at 0. Each segment starts from h = 0. |',
+    '| ' + q + 'expected_h.csv' + q + ' | Expected hidden state h_t (after the update at sample n), same rows as input_x.csv, one column per observed unit. Every unit not listed stays exactly 0. |',
+    ...(R.extraFiles || []).map(f => '| ' + q + f.name + q + ' | ' + f.desc + ' |'),
+    '| ' + q + 'run_test.py' + q + ' | Loads weights.npz into torch.nn.GRU, runs the input and compares (python run_test.py). Or compares your own captured output: python run_test.py captured.csv --tol 1e-3 |', '');
+  L.push('## CSV values', '', 'All weights are float32. The CSV values are the shortest decimals that round to the same float32, so parsing them as float32 reproduces weights.npz exactly. Signals are float64 written with 10 significant digits; expected_h.csv was computed from the float32 weights with float64 arithmetic.', '');
+  L.push('## Mapping to PyTorch tensors', '', 'PyTorch stacks the gates in the order r, z, n (n = candidate, h here). With H = ' + H + ':', '',
+    '| CSV | PyTorch |', '|---|---|',
+    '| W_r, W_z, W_h | weight_ih_l0[0:H], [H:2H], [2H:3H] |', '| U_r, U_z, U_h | weight_hh_l0[0:H], [H:2H], [2H:3H] |',
+    '| b_r, b_z, b_h | bias_ih_l0[0:H], [H:2H], [2H:3H] |', '| b_hn | bias_hh_l0[2H:3H] |', '| (always 0) | bias_hh_l0[0:2H] (PyTorch adds them to b_r, b_z) |', '',
+    'Keras stores the same blocks transposed and in the order z, r, h.', '');
+  L.push('## Loading the weights in PyTorch', '', '```python', 'import numpy as np, torch',
+    'd = np.load("weights.npz")', 'gru = torch.nn.GRU(input_size=' + I + ', hidden_size=' + H + ', batch_first=True)',
+    'gru.load_state_dict({k: torch.from_numpy(d[k]) for k in gru.state_dict()})', '```', '',
+    'Or just run ' + q + 'python run_test.py' + q + ', which does this, feeds input_x.csv and prints PASS or FAIL.', '');
+  return L.join('\n');
+}
+
+/* ---------- SVG chart ---------- */
+function niceTicks(a, b, n) { const st0 = (b - a) / n, mag = 10 ** Math.floor(Math.log10(st0)), e = st0 / mag;
+  const st = (e >= 7.5 ? 10 : e >= 3.5 ? 5 : e >= 1.5 ? 2 : 1) * mag, t = [];
+  for (let v = Math.ceil(a / st - 1e-9) * st; v <= b + st * 1e-9; v += st) t.push(+v.toPrecision(12)); return t; }
+function logTicks(a, b) { const t = []; for (let e = Math.floor(Math.log10(a)); e <= Math.ceil(Math.log10(b)); e++) for (const m of [1, 2, 5]) { const v = m * 10 ** e; if (v >= a * 0.999 && v <= b * 1.001) t.push(+v.toPrecision(6)); } return t; }
+function yRange(arrs, pad = 0.08, minSpan = 1e-6) {
+  let lo = Infinity, hi = -Infinity; for (const a of arrs) for (const v of a) { if (v < lo) lo = v; if (v > hi) hi = v; }
+  if (!isFinite(lo)) return [-1, 1]; let sp = hi - lo; if (sp < minSpan) { const c = (lo + hi) / 2; lo = c - minSpan / 2; hi = c + minSpan / 2; sp = minSpan; }
+  return [lo - sp * pad, hi + sp * pad];
+}
+function chart(svg, c) {
+  const W = svg.clientWidth || 600, H = svg.clientHeight || 260, narrow = W < 480;
+  const m = { l: narrow ? 46 : 58, r: 12, t: 10, b: 38 }, pw = W - m.l - m.r, ph = H - m.t - m.b;
+  const lx = c.x.log, L = Math.log;
+  const X = v => m.l + (lx ? (L(v) - L(c.x.min)) / (L(c.x.max) - L(c.x.min)) : (v - c.x.min) / (c.x.max - c.x.min)) * pw;
+  const Y = v => m.t + (1 - (v - c.y.min) / (c.y.max - c.y.min)) * ph;
+  svg._inv = px => { const f = clamp((px - m.l) / pw, 0, 1); return lx ? Math.exp(L(c.x.min) + f * (L(c.x.max) - L(c.x.min))) : c.x.min + f * (c.x.max - c.x.min); };
+  const id = 'c' + Math.random().toString(36).slice(2, 8);
+  let s = '<defs><clipPath id="' + id + '"><rect x="' + m.l + '" y="' + m.t + '" width="' + pw + '" height="' + ph + '"/></clipPath></defs>';
+  const xt = lx ? logTicks(c.x.min, c.x.max) : niceTicks(c.x.min, c.x.max, narrow ? 4 : 7), yt = niceTicks(c.y.min, c.y.max, narrow ? 4 : 5);
+  const xf = c.x.fmt || (v => fsig(v, 4)), yf = c.y.fmt || (v => fsig(v, 4));
+  for (const v of yt) s += '<line x1="' + m.l + '" x2="' + (m.l + pw) + '" y1="' + Y(v) + '" y2="' + Y(v) + '" stroke="var(--line)"/><text x="' + (m.l - 6) + '" y="' + (Y(v) + 4) + '" font-size="11" text-anchor="end" fill="var(--mute)" font-family="ui-monospace, Menlo, Consolas, monospace">' + esc(yf(v)) + '</text>';
+  const xs = lx && narrow ? xt.filter(v => /^[1]/.test(String(v))) : xt;
+  for (const v of xt) s += '<line y1="' + m.t + '" y2="' + (m.t + ph) + '" x1="' + X(v) + '" x2="' + X(v) + '" stroke="var(--line)" stroke-opacity="' + (lx && !/^1/.test(String(v)) ? 0.5 : 1) + '"/>';
+  for (const v of xs) s += '<text x="' + X(v) + '" y="' + (m.t + ph + 15) + '" font-size="11" text-anchor="middle" fill="var(--mute)" font-family="ui-monospace, Menlo, Consolas, monospace">' + esc(xf(v)) + '</text>';
+  s += '<text x="' + (m.l + pw) + '" y="' + (H - 4) + '" font-size="12" text-anchor="end" fill="var(--mute)">' + esc(c.x.label) + '</text>';
+  s += '<text x="' + (m.l + 4) + '" y="' + (m.t + 12) + '" font-size="12" fill="var(--mute)">' + esc(c.y.label) + '</text>';
+  s += '<g clip-path="url(#' + id + ')">';
+  for (const h of c.hlines || []) s += '<line x1="' + m.l + '" x2="' + (m.l + pw) + '" y1="' + Y(h.y) + '" y2="' + Y(h.y) + '" stroke="' + h.color + '" stroke-width="1.5" stroke-dasharray="' + (h.dash || '5 4') + '"/>';
+  for (const se of c.series) {
+    const xs2 = se.x, ys2 = se.y, n = ys2.length; let pts = [];
+    if (n > pw * 2 && !se.dots) { // min/max per pixel column
+      const cols = Math.ceil(pw); let ci = -1, lo = 0, hi = 0;
+      const flush = () => { if (ci >= 0) { const [a, b] = lo < hi ? [lo, hi] : [hi, lo]; pts.push(X(xs2[a]).toFixed(1) + ',' + Y(ys2[a]).toFixed(1), X(xs2[b]).toFixed(1) + ',' + Y(ys2[b]).toFixed(1)); } };
+      for (let i = 0; i < n; i++) { const cc = Math.floor((X(xs2[i]) - m.l) / pw * cols); if (cc !== ci) { flush(); ci = cc; lo = hi = i; } else { if (ys2[i] < ys2[lo]) lo = i; if (ys2[i] > ys2[hi]) hi = i; } }
+      flush();
+    } else for (let i = 0; i < n; i++) pts.push(X(xs2[i]).toFixed(1) + ',' + Y(ys2[i]).toFixed(1));
+    if (!se.dotsOnly) s += '<polyline points="' + pts.join(' ') + '" fill="none" stroke="' + se.color + '" stroke-width="' + (se.width || 2) + '"' + (se.dash ? ' stroke-dasharray="' + se.dash + '"' : '') + ' stroke-linejoin="round"/>';
+    if (se.dots) for (let i = 0; i < n; i++) s += '<circle cx="' + X(xs2[i]).toFixed(1) + '" cy="' + Y(ys2[i]).toFixed(1) + '" r="' + (se.r || 3.5) + '" fill="' + se.color + '" stroke="var(--panel)" stroke-width="1.5"/>';
+  }
+  s += '</g>';
+  if (c.cursor != null) s += '<line x1="' + X(c.cursor) + '" x2="' + X(c.cursor) + '" y1="' + m.t + '" y2="' + (m.t + ph) + '" stroke="var(--accent)" stroke-width="2"/>';
+  s += '<rect x="' + m.l + '" y="' + m.t + '" width="' + pw + '" height="' + ph + '" fill="none" stroke="var(--line)"/>';
+  svg.innerHTML = s;
+}
+
+/* ---------- shared pieces for the tests ---------- */
+const BZ_CLOSED = -10, BR_OPEN = 10; // z = σ(−10) ≈ 4.5e-5 (no filtering), r = σ(10) ≈ 0.99995 (gate open)
+const unitOf = (v, H) => clamp(Math.round(+v) || 0, 0, H - 1);
+const inOf = (v, I) => clamp(Math.round(+v) || 0, 0, I - 1);
+function macRows(P, I) { // per selected input: constant c and weight w, distinct so swapped columns change the sum
+  const ins = parseList(P.inputs, I), m = ins.length;
+  const dw = j => 0.5 * (j + 1) / m;
+  const sumWC = ins.reduce((s, i, j) => s + dw(j) * (m - j), 0);
+  const scale = P.target / (sumWC || 1);
+  return ins.map((i, j) => { const e = (P.edits || {})[i] || {}; return { i, c: e.c ?? r10(+((m - j) * scale).toPrecision(3)), w: e.w ?? r10(+dw(j).toPrecision(3)) }; });
+}
+const macTable = (rows, s, keyPrefix) => '<div class="scroll"><table><thead><tr><th>Input</th><th>Constant c</th><th>Weight w (W_h)</th><th>w·c</th></tr></thead><tbody>' +
+  rows.map(r => '<tr><td>x' + r.i + '</td><td><input class="n" data-edit="' + r.i + '" data-f="c" type="number" step="any" value="' + r.c + '" aria-label="Constant for x' + r.i + '"></td><td><input class="n" data-edit="' + r.i + '" data-f="w" type="number" step="any" value="' + r.w + '" aria-label="Weight for x' + r.i + '"></td><td>' + fmt(f32(r.w) * r.c, 5) + '</td></tr>').join('') +
+  '<tr><td>Σ</td><td></td><td></td><td>' + fmt(s, 5) + '</td></tr></tbody></table></div>';
+const stat = (ok, text) => '<div class="stat ' + (ok ? 'ok' : 'bad') + '">' + (ok ? '✓ ' : '⚠ ') + esc(text) + '</div>';
+const kpis = l => '<div class="kpis">' + l.map(([k, v]) => '<div class="kpi"><b>' + esc(k) + '</b><span>' + esc(v) + '</span></div>').join('') + '</div>';
+const legend = l => '<div class="legend">' + l.map(([c, t, d]) => '<span><i class="' + (d ? 'd' : '') + '" style="border-color:' + c + '"></i>' + esc(t) + '</span>').join('') + '</div>';
+
+// Bode run: one segment per tone, each from h = 0, long enough to settle, fit over the last P periods
+function bodeRun(G, P, w, col, obs, lin, poleMax) {
+  const fs = G.fs, nyq = fs / 2;
+  const fmax = Math.min(+P.fmax || nyq * 0.8, nyq * 0.98), fmin = clamp(+P.fmin || fs / 2000, 1e-9, fmax);
+  const tones = logspace(fmin, fmax, clamp(Math.round(+P.npts) || 15, 1, 60)).map(f => +f.toPrecision(4));
+  const A = +P.amp || 0.1, off = +P.off || 0, per = clamp(+P.periods || 4, 1, 50);
+  const nSet = poleMax > 0 && poleMax < 1 ? Math.ceil(Math.log(1e-5) / Math.log(poleMax)) : 1;
+  const segs = [], res = []; let maxArg = 0, capped = false, total = 0;
+  for (const f of tones) {
+    const wv = TAU * f / fs, nFit = Math.max(Math.ceil(per * fs / f), 64);
+    let T = nSet + nFit; if (T > 400000) { T = 400000; capped = true; }
+    const x = new Float64Array(T); for (let n = 0; n < T; n++) x[n] = r10(off + A * Math.sin(wv * n));
+    const sm = simulate(w, [col], [x], T); maxArg = Math.max(maxArg, sm.maxArg); total += T;
+    const n0 = Math.max(0, T - nFit);
+    const per_u = obs.map((k, oi) => { const F = fitSine(sm.out[k], n0, wv); const [lm, lp] = lin(wv, oi);
+      return { k, gain: dB(F.amp / A), ph: F.ph, dc: F.dc, lg: dB(lm), lp: lp * 180 / Math.PI }; });
+    // pick the phase branch closest to the linear prediction (unwrapped)
+    per_u.forEach(u => { u.ph = u.lp + wrapDeg(u.ph - u.lp); u.dev = u.gain - u.lg; });
+    segs.push({ f, T, data: [x], out: sm.out, n0 }); res.push({ f, u: per_u });
+  }
+  return { tones, segs, res, maxArg, capped, total, A, off, fmin, fmax, per };
+}
+function bodeView(T, R, P, names) {
+  const ti = clamp(P.cursor ?? 0, 0, R.b.tones.length - 1), r = R.b.res[ti];
+  return '<div class="card col"><div><h2>Frequency response, exact GRU vs linear model</h2><p class="sub">Dots: exact GRU, sine fitted over the last ' + R.b.per + ' periods of each tone. Dashed: linear (small-signal) closed form. Drag on the plot or use the slider to pick a tone.</p></div>' +
+    legend(names.flatMap((n, i) => [[i ? 'var(--s2)' : 'var(--s1)', n + ' exact'], [i ? 'var(--s2)' : 'var(--s1)', n + ' linear', 1]])) +
+    '<div class="fig" ><svg id="' + T.id + '-mag" role="img" aria-label="Magnitude response"></svg></div>' +
+    '<div class="fig short"><svg id="' + T.id + '-ph" role="img" aria-label="Phase response"></svg></div>' +
+    '<div class="cur"><button class="btn" data-act="prev" aria-label="Previous tone">‹</button><input type="range" id="' + T.id + '-cur" min="0" max="' + (R.b.tones.length - 1) + '" step="1" value="' + ti + '" aria-label="Selected tone"><button class="btn" data-act="next" aria-label="Next tone">›</button><span class="mono" data-live="lab">' + fsig(r.f, 4) + ' Hz</span></div></div>' +
+    '<div class="card col" data-live="wave"><div><h2>Waveforms at ' + fsig(r.f, 4) + ' Hz</h2><p class="sub">Last ' + R.b.per + ' periods of the segment, in steady state. Grey: input; colours: expected output.</p></div>' +
+    legend([['var(--sx)', 'input x' + R.col], ...names.map((n, i) => [i ? 'var(--s2)' : 'var(--s1)', n])]) +
+    '<div class="fig"><svg id="' + T.id + '-wave" role="img" aria-label="Input and output sine waves"></svg></div>' +
+    kpis(r.u.flatMap((u, i) => [[names[i] + ' gain', fmt(u.gain, 2) + ' dB'], [names[i] + ' phase', fmt(u.ph, 1) + '°'], [names[i] + ' vs linear', (u.dev >= 0 ? '+' : '') + fmt(u.dev, 3) + ' dB']])) + '</div>' +
+    '<div class="card col" data-live="tbl"><h2>Expected response per tone</h2><div class="scroll"><table><thead><tr><th>f (Hz)</th>' +
+    names.map(n => '<th>' + n + ' gain (dB)</th><th>phase</th><th>linear (dB)</th><th>Δ (dB)</th>').join('') + '<th>Samples</th></tr></thead><tbody>' +
+    R.b.res.map((q, i) => '<tr class="' + (i === ti ? 'on' : '') + '"><td>' + fsig(q.f, 4) + '</td>' + q.u.map(u => '<td>' + fmt(u.gain, 3) + '</td><td>' + fmt(u.ph, 1) + '°</td><td>' + fmt(u.lg, 3) + '</td><td>' + fmt(u.dev, 3) + '</td>').join('') + '<td>' + R.b.segs[i].T.toLocaleString() + '</td></tr>').join('') +
+    '</tbody></table></div></div>';
+}
+function bodeDraw(T, R, P, names) {
+  const b = R.b, ti = clamp(P.cursor ?? 0, 0, b.tones.length - 1), fx = { min: b.fmin, max: b.fmax, log: true, label: 'Frequency (Hz)' };
+  const dense = logspace(b.fmin, b.fmax, 240);
+  const linM = names.map((_, oi) => dense.map(f => dB(R.lin(TAU * f / R.fs, oi)[0])));
+  const linP = names.map((_, oi) => dense.map(f => R.lin(TAU * f / R.fs, oi)[1] * 180 / Math.PI));
+  const exM = names.map((_, oi) => b.res.map(q => q.u[oi].gain)), exP = names.map((_, oi) => b.res.map(q => q.u[oi].ph));
+  const col = i => (i ? 'var(--s2)' : 'var(--s1)');
+  const ser = (L, E) => names.flatMap((_, i) => [{ x: dense, y: L[i], color: col(i), dash: '6 4', width: 1.5 }, { x: b.tones, y: E[i], color: col(i), dots: true, dotsOnly: true }]);
+  const [m0, m1] = yRange([...linM, ...exM], 0.08, 2), [p0, p1] = yRange([...linP, ...exP], 0.08, 10);
+  const mag = document.getElementById(T.id + '-mag'), ph = document.getElementById(T.id + '-ph'), wave = document.getElementById(T.id + '-wave');
+  if (!mag) return;
+  chart(mag, { x: fx, y: { min: m0, max: m1, label: 'Gain (dB)' }, series: ser(linM, exM), cursor: b.tones[ti] });
+  chart(ph, { x: fx, y: { min: p0, max: p1, label: 'Phase (°)' }, series: ser(linP, exP), cursor: b.tones[ti] });
+  const sg = b.segs[ti], n0 = sg.n0, idx = []; for (let n = n0; n < sg.T; n++) idx.push(n);
+  const tt = idx.map(n => n / R.fs), xs = idx.map(n => sg.data[0][n]), hs = R.obs.map(k => idx.map(n => sg.out[k][n]));
+  const [w0, w1] = yRange([xs, ...hs]);
+  chart(wave, { x: { min: tt[0], max: tt[tt.length - 1], label: 'Time (s)' }, y: { min: w0, max: w1, label: 'Value' },
+    series: [{ x: tt, y: xs, color: 'var(--sx)', width: 1.5 }, ...hs.map((h, i) => ({ x: tt, y: h, color: col(i), width: 2.25 }))] });
+  [mag, ph].forEach(svg => {
+    const pick = e => { if (e.type === 'pointermove' && !e.buttons) return; const rc = svg.getBoundingClientRect(), f = svg._inv(e.clientX - rc.left);
+      let bi = 0; b.tones.forEach((t, i) => { if (Math.abs(Math.log(t / f)) < Math.abs(Math.log(b.tones[bi] / f))) bi = i; });
+      if (bi !== P.cursor) { P.cursor = bi; moveCursor(T, P); } };
+    svg.onpointerdown = e => { svg.setPointerCapture?.(e.pointerId); pick(e); }; svg.onpointermove = pick;
+  });
+}
+function bodeFiles(R, names) {
+  let s = 'segment,freq_hz,fit_start_n,n_samples';
+  R.obs.forEach(k => { s += ',h' + k + '_gain_db,h' + k + '_phase_deg,h' + k + '_dc,h' + k + '_linear_gain_db,h' + k + '_linear_phase_deg,h' + k + '_deviation_db'; });
+  s += '\n';
+  R.b.res.forEach((q, i) => { s += i + ',' + q.f + ',' + R.b.segs[i].n0 + ',' + R.b.segs[i].T; q.u.forEach(u => { s += ',' + [u.gain, u.ph, u.dc, u.lg, u.lp, u.dev].map(v => r10(v)).join(','); }); s += '\n'; });
+  return [{ name: 'expected_response.csv', data: s, desc: 'One row per tone (segment): frequency, the sample where the fit window starts, and per observed unit the fitted gain (dB), phase (degrees, relative to the input sine), output DC, the linear-model gain and phase, and their difference.' }];
+}
+const bodeFields = (G) => [
+  { k: 'amp', l: 'Tone amplitude', t: 'num', note: 'Peak of the input sine. Keep it small so tanh stays linear.' },
+  { k: 'off', l: 'Input offset', t: 'num' },
+  { k: 'fmin', l: 'Lowest tone (Hz)', t: 'num' }, { k: 'fmax', l: 'Highest tone (Hz)', t: 'num', note: 'Nyquist is ' + fsig(G.fs / 2, 5) + ' Hz.' },
+  { k: 'npts', l: 'Number of tones (log-spaced)', t: 'int' },
+  { k: 'periods', l: 'Periods in the fit window', t: 'int', note: 'Each tone runs from h = 0 until the transient has decayed to 1e-5, then this many periods.' },
+  { k: 'tol', l: 'Linear-range tolerance (dB)', t: 'num' },
+];
+
+/* ---------- the five tests ---------- */
+const TESTS = [
+{ id: 'mac', name: 'MAC', title: 'Multiply-accumulate',
+  catches: 'Checks the input multiply-accumulate path of one unit: h settles to tanh(Σ w_i·c_i), which is ≈ Σ w_i·c_i for small sums. Constants and weights are distinct per input, so a swapped, missing or mis-scaled input column changes the result.',
+  defaults: G => ({ unit: 0, inputs: '0-' + Math.min(2, G.I - 1), target: 0.1, N: 20, edits: {} }),
+  fields: G => [{ k: 'unit', l: 'Unit under test', t: 'int', note: '0 … ' + (G.H - 1) },
+    { k: 'inputs', l: 'Inputs that receive a constant', t: 'text', note: 'List or ranges, e.g. 0-2, 5. Other inputs stay at 0.' },
+    { k: 'target', l: 'Target Σ w·c for the defaults', t: 'num', note: 'Default constants are scaled to give this sum. Edit any cell below.' },
+    { k: 'N', l: 'Samples', t: 'int' }],
+  build(G, P) {
+    const { I, H } = G, k = unitOf(P.unit, H), rows = macRows(P, I), w = emptyW(I, H);
+    rows.forEach(r => setW(w, 2, k, r.i, r.w)); setB(w, 1, k, BZ_CLOSED); setB(w, 0, k, BR_OPEN);
+    const N = clamp(Math.round(+P.N) || 20, 2, 100000), data = rows.map(r => new Float64Array(N).fill(r10(r.c)));
+    const sm = simulate(w, rows.map(r => r.i), data, N);
+    const s = rows.reduce((a, r) => a + f32(r.w) * r10(r.c), 0), th = Math.tanh(s), hN = sm.out[k] ? sm.out[k][N - 1] : 0;
+    const linErr = s ? Math.abs(th - s) / Math.abs(s) : 0;
+    return { w, cols: rows.map(r => r.i), obs: [k], segs: [{ T: N, data, out: sm.out[k] ? { [k]: sm.out[k] } : { [k]: new Float64Array(N) } }], rows, s, th, hN, linErr, k,
+      ok: rows.length > 0 && linErr <= 0.01,
+      checks: rows.length ? [linErr <= 0.01 ? 'tanh(Σ) is within ' + fmt(linErr * 100, 2) + '% of Σ: linear range OK (limit 1%).' : 'tanh(Σ) differs from Σ by ' + fmt(linErr * 100, 2) + '%: the sum is outside the linear range (limit 1%). Reduce constants or weights.'] : ['Select at least one input.'],
+      readme: ['Unit ' + k + ' adds up ' + rows.length + ' constant input(s). The update gate is closed (b_z = ' + BZ_CLOSED + ', z = ' + fsig(sig(BZ_CLOSED), 3) + '), the reset gate is open (b_r = ' + BR_OPEN + '; irrelevant here since all U = 0), so h follows h~ = tanh(W_h x) almost immediately.', '',
+        '| Input | Constant c | Weight w | w·c |', '|---|---|---|---|', ...rows.map(r => '| x' + r.i + ' | ' + r10(r.c) + ' | ' + f32s(f32(r.w)) + ' | ' + r10(f32(r.w) * r10(r.c)) + ' |'), '',
+        '- Σ w·c = ' + r10(s) + ' (the ideal MAC result)', '- Expected steady state h_' + k + ' = tanh(Σ) = ' + r10(th) + ' (deviation from Σ: ' + fmt(linErr * 100, 3) + '%)',
+        '- First sample h_' + k + '[0] = (1 − z)·tanh(Σ) = ' + r10(sm.out[k] ? sm.out[k][0] : 0) + '; from sample 1 on, h is within 1e-8 of tanh(Σ).', '- All other units stay at exactly 0.'] };
+  },
+  view(T, R, P) {
+    return '<div class="card col"><div><h2>Unit ' + R.k + ' output vs time</h2><p class="sub">Constants are applied from n = 0. With the update gate closed, h reaches tanh(Σ w·c) in one sample.</p></div>' +
+      legend([['var(--s1)', 'expected h' + R.k], ['var(--ref)', 'Σ w·c (ideal MAC)', 1], ['var(--s2)', 'tanh(Σ w·c)', 1]]) +
+      '<div class="fig"><svg id="mac-t" role="img" aria-label="Unit output over time"></svg></div>' +
+      kpis([['Σ w·c', fmt(R.s, 6)], ['tanh(Σ)', fmt(R.th, 6)], ['Final h' + R.k, fmt(R.hN, 6)], ['tanh vs Σ', fmt(R.linErr * 100, 3) + ' %']]) + '</div>' +
+      '<div class="card col"><h2>Inputs and weights</h2>' + macTable(R.rows, R.s) + '</div>';
+  },
+  draw(T, R) { const el = document.getElementById('mac-t'); if (!el) return; const h = [0, ...R.segs[0].out[R.k]], n = h.map((_, i) => i - 1);
+    const [a, b] = yRange([[0, R.s, R.th], h]);
+    chart(el, { x: { min: -1, max: Math.max(1, h.length - 2), label: 'Sample n (n = −1: initial state 0)' }, y: { min: a, max: b, label: 'h' }, hlines: [{ y: R.s, color: 'var(--ref)' }, { y: R.th, color: 'var(--s2)', dash: '2 3' }],
+      series: [{ x: n, y: h, color: 'var(--s1)', width: 2.25, dots: h.length <= 61, r: 3 }] }); } },
+
+{ id: 'state', name: 'State update', title: 'State update: update and reset gates',
+  catches: 'Turns one unit into a first-order low-pass filter. Update mode: z = σ(b_z) sets the cutoff. Reset mode: r = σ(b_r) sets the DC gain 1/(1−r). A shifted cutoff points to the update path or a z vs 1−z swap; a wrong DC gain points to the reset path.',
+  defaults: G => ({ mode: 'update', unit: 0, input: 0, bz: 3, br: 1, amp: 0.1, off: 0, fmin: +(G.fs / 2000).toPrecision(3), fmax: +(G.fs * 0.4).toPrecision(3), npts: 15, periods: 4, tol: 0.5, cursor: 7 }),
+  fields: G => [{ k: 'mode', l: 'Mode', t: 'seg', o: [['update', 'Update gate (cutoff)'], ['reset', 'Reset gate (DC gain)']] },
+    { k: 'unit', l: 'Unit under test', t: 'int', note: '0 … ' + (G.H - 1) }, { k: 'input', l: 'Input it reads', t: 'int', note: '0 … ' + (G.I - 1) },
+    { k: 'bz', l: 'b_z', t: 'num', note: P => 'z = σ(b_z) = ' + fmt(sig(f32(+P.bz || 0)), 5) },
+    { k: 'br', l: 'b_r', t: 'num', show: P => P.mode === 'reset', note: P => 'r = σ(b_r) = ' + fmt(sig(f32(+P.br || 0)), 5) + ', DC gain 1/(1−r) = ' + fmt(dB(1 / (1 - sig(f32(+P.br || 0)))), 2) + ' dB' },
+    ...bodeFields(G)],
+  build(G, P) {
+    const { I, H, fs } = G, k = unitOf(P.unit, H), i = inOf(P.input, I), w = emptyW(I, H), reset = P.mode === 'reset';
+    setW(w, 2, k, i, 1); setB(w, 1, k, +P.bz || 0);
+    if (reset) { setU(w, 2, k, k, 1); setB(w, 0, k, +P.br || 0); }
+    const z = sig(w.b[1][k]), r = reset ? sig(w.b[0][k]) : 0, a = reset ? z + r * (1 - z) : z;
+    const lin = wv => sect(z, a, wv);
+    const b = bodeRun(G, P, w, i, [k], lin, a), tol = +P.tol || 0.5;
+    const worst = Math.max(...b.res.map(q => Math.abs(q.u[0].dev)));
+    const fc = cutoff(a, fs), dc = 1 / (1 - r);
+    return { w, cols: [i], col: i, obs: [k], k, segs: b.segs, b, lin, fs, z, r, a, fc, dc, ok: worst <= tol && !b.capped,
+      checks: [worst <= tol ? 'Exact GRU and linear model agree within ' + fmt(worst, 3) + ' dB at every tone (limit ' + tol + ' dB): linear range OK.' : 'Exact GRU and linear model differ by up to ' + fmt(worst, 3) + ' dB (limit ' + tol + ' dB): reduce the amplitude or offset' + (reset ? ', or lower r' : '') + '.',
+        ...(b.capped ? ['At least one tone was cut at 400,000 samples before settling. Raise the lowest tone or shorten the time constant.'] : [])],
+      kp: [['z', fmt(z, 5)], ...(reset ? [['r', fmt(r, 5)]] : []), ['Pole a', fmt(a, 5)], ['DC gain', fmt(dB(dc), 2) + ' dB'], ['−3 dB cutoff', isFinite(fc) ? fsig(fc, 4) + ' Hz' : '> Nyquist'], ['Max |tanh arg|', fmt(b.maxArg, 3)], ['Total samples', b.total.toLocaleString()]],
+      readme: [(reset ? 'Reset-gate mode. ' : 'Update-gate mode. ') + 'Unit ' + k + ' reads input x' + i + ' through W_h = 1' + (reset ? ' and feeds back its own state through U_h = 1.' : '; all recurrent weights are 0.'), '',
+        reset ? 'Small-signal model: h_t = (z + r(1−z))·h_(t−1) + (1−z)·x_t, DC gain 1/(1−r), independent of z.' : 'Exact model: h_t = z·h_(t−1) + (1−z)·tanh(x_t), a static tanh followed by an exponential moving average.', '',
+        '- z = σ(' + f32s(w.b[1][k]) + ') = ' + r10(z) + (reset ? ', r = σ(' + f32s(w.b[0][k]) + ') = ' + r10(r) : ''), '- Pole a = ' + r10(a) + ', DC gain ' + r10(dB(dc)) + ' dB, −3 dB cutoff ' + (isFinite(fc) ? r10(fc) + ' Hz' : 'above Nyquist'),
+        '- Input: one segment per tone, x = ' + b.off + ' + ' + b.A + '·sin(2π f n / fs), ' + b.tones.length + ' tones from ' + b.fmin + ' to ' + b.fmax + ' Hz. Each segment starts from h = 0.',
+        '- Fit: least-squares sine over the last ' + b.per + ' periods (from fit_start_n). Largest deviation of the exact GRU from the linear model: ' + r10(worst) + ' dB. Largest |tanh argument|: ' + r10(b.maxArg) + '.',
+        '- A device passes when its fitted gain per tone is within your tolerance of expected_response.csv, or its samples match expected_h.csv.'] };
+  },
+  view(T, R, P) { return bodeView(T, R, P, ['h' + R.k]) + ''; },
+  draw(T, R, P) { bodeDraw(T, R, P, ['h' + R.k]); },
+  files: R => bodeFiles(R) },
+
+{ id: 'tanh', name: 'tanh activation', title: 'Candidate activation: tanh',
+  catches: 'Traces the candidate activation of one unit: a slow triangle wave sweeps x across the chosen range, the update gate is closed, so h = tanh(x). Shows the shape, symmetry, gain at the origin and saturation of the implemented tanh.',
+  defaults: G => ({ unit: 0, input: 0, amp: 3, off: 0, period: 4, cycles: 2 }),
+  fields: G => [{ k: 'unit', l: 'Unit under test', t: 'int', note: '0 … ' + (G.H - 1) }, { k: 'input', l: 'Input it reads', t: 'int', note: '0 … ' + (G.I - 1) },
+    { k: 'amp', l: 'Triangle amplitude', t: 'num', note: 'x sweeps ±amplitude around the offset.' }, { k: 'off', l: 'Offset', t: 'num' },
+    { k: 'period', l: 'Triangle period (s)', t: 'num', note: P => Math.round((+P.period || 4) * G.fs).toLocaleString() + ' samples per period.' }, { k: 'cycles', l: 'Cycles', t: 'int' }],
+  build(G, P) {
+    const { I, H, fs } = G, k = unitOf(P.unit, H), i = inOf(P.input, I), w = emptyW(I, H);
+    setW(w, 2, k, i, 1); setB(w, 1, k, BZ_CLOSED); setB(w, 0, k, BR_OPEN);
+    const A = +P.amp || 3, off = +P.off || 0, Np = Math.max(8, Math.round((+P.period || 4) * fs)), cyc = clamp(Math.round(+P.cycles) || 2, 1, 50), T = Np * cyc;
+    const x = new Float64Array(T); for (let n = 0; n < T; n++) { const ph = (n / Np + 0.75) % 1; x[n] = r10(off + A * (ph < 0.5 ? 4 * ph - 1 : 3 - 4 * ph)); }
+    const sm = simulate(w, [i], [x], T), h = sm.out[k];
+    let dev = 0; for (let n = 1; n < T; n++) dev = Math.max(dev, Math.abs(h[n] - Math.tanh(x[n])));
+    const pts = [-3, -2, -1, -0.5, -0.25, 0, 0.25, 0.5, 1, 2, 3].filter(v => v >= off - A - 1e-9 && v <= off + A + 1e-9);
+    return { w, cols: [i], col: i, obs: [k], k, segs: [{ T, data: [x], out: { [k]: h } }], x, h, A, off, Np, dev, pts, ok: true,
+      checks: ['Nonlinear by design: no linear-range check. The closed update gate (z = ' + fsig(sig(BZ_CLOSED), 3) + ') makes h lag tanh(x) by at most ' + fsig(dev, 3) + '.'],
+      readme: ['Unit ' + k + ' reads x' + i + ' through W_h = 1; update gate closed (b_z = ' + BZ_CLOSED + '), reset gate open (b_r = ' + BR_OPEN + ', irrelevant here). So h_t = (1−z)·tanh(x_t) + z·h_(t−1) ≈ tanh(x_t).', '',
+        '- Input: triangle wave, offset ' + off + ', amplitude ' + A + ', period ' + Np + ' samples, ' + cyc + ' cycle(s), starting at the offset and rising.',
+        '- Largest |h − tanh(x)| over the run: ' + fsig(dev, 3) + ' (lag from z = ' + fsig(sig(BZ_CLOSED), 3) + ').', '', '| x | tanh(x) |', '|---|---|', ...pts.map(v => '| ' + v + ' | ' + r10(Math.tanh(v)) + ' |')] };
+  },
+  view(T, R) {
+    return '<div class="two"><div class="card col"><div><h2>h vs time</h2><p class="sub">Grey: input triangle x; blue: expected h' + R.k + '.</p></div>' + legend([['var(--sx)', 'input x' + R.col], ['var(--s1)', 'expected h' + R.k]]) +
+      '<div class="fig"><svg id="tanh-t" role="img" aria-label="Input and output over time"></svg></div></div>' +
+      '<div class="card col"><div><h2>h vs x</h2><p class="sub">Transfer curve. Dashed: ideal tanh; dotted: the linear approximation h = x.</p></div>' + legend([['var(--s1)', 'expected h' + R.k], ['var(--ref)', 'tanh(x)', 1], ['var(--sx)', 'h = x', 1]]) +
+      '<div class="fig"><svg id="tanh-xy" role="img" aria-label="Output versus input"></svg></div></div></div>' +
+      '<div class="card col"><h2>Reference points</h2>' + kpis(R.pts.map(v => ['tanh(' + v + ')', fmt(Math.tanh(v), 5)])) + '</div>';
+  },
+  draw(T, R, P, G) {
+    const a = document.getElementById('tanh-t'), b = document.getElementById('tanh-xy'); if (!a) return;
+    const n = Array.from(R.x, (_, i) => i / G.fs), [y0, y1] = yRange([R.x, R.h]);
+    chart(a, { x: { min: 0, max: n[n.length - 1], label: 'Time (s)' }, y: { min: y0, max: y1, label: 'Value' }, series: [{ x: n, y: R.x, color: 'var(--sx)', width: 1.5 }, { x: n, y: R.h, color: 'var(--s1)', width: 2.25 }] });
+    const lo = R.off - R.A, hi = R.off + R.A, xx = logspace(1, 2, 200).map((_, i) => lo + (hi - lo) * i / 199);
+    const step = Math.max(1, Math.floor(R.x.length / 1500)), sx = [], sy = []; for (let i = 0; i < R.x.length; i += step) { sx.push(R.x[i]); sy.push(R.h[i]); }
+    chart(b, { x: { min: lo, max: hi, label: 'x' }, y: { min: Math.min(-1.05, Math.tanh(lo) - 0.05), max: Math.max(1.05, Math.tanh(hi) + 0.05), label: 'h' },
+      series: [{ x: xx, y: xx, color: 'var(--sx)', dash: '2 3', width: 1.25 }, { x: sx, y: sy, color: 'var(--s1)', width: 3 }, { x: xx, y: xx.map(Math.tanh), color: 'var(--ref)', dash: '5 4', width: 1.5 }] });
+  } },
+
+{ id: 'sig', name: 'Sigmoid activation', title: 'Gate activation: sigmoid',
+  catches: 'Traces a gate sigmoid from outside the gate. Input x1 sets the gate, z = σ(w_z·x1 + b_z); input x2 steps the candidate from 0 to tanh(s). The rise time constant depends on z alone, so ln(τ/τ0 − 1) against x1 is a straight line with slope w_z and intercept b_z. A slope error points to the W_z multiplier, an offset to b_z, curvature to the sigmoid shape. Reset mode reads r from the settled level instead.',
+  defaults: G => ({ mode: 'update', unit: 0, xg: 0, xs: Math.min(1, G.I - 1), w: 2, b: 0, x1min: -2, x1max: 2, wR: 2, bR: -2, bzR: -2, x1minR: -1, x1maxR: 2, nlev: 9, steps: '0.25, 1', pre: 20, ktau: 5, order: 'shuffled', cursor: 0 }),
+  fields: G => {
+    const upd = P => P.mode !== 'reset', rst = P => P.mode === 'reset';
+    const uR = P => { const R0 = rst(P), w = f32(+(R0 ? P.wR : P.w) || 0), b = f32(+(R0 ? P.bR : P.b) || 0);
+      return [w * (+(R0 ? P.x1minR : P.x1min) || 0) + b, w * (+(R0 ? P.x1maxR : P.x1max) || 0) + b].sort((a, c) => a - c); };
+    return [{ k: 'mode', l: 'Gate under test', t: 'seg', o: [['update', 'Update gate z (time constant)'], ['reset', 'Reset gate r (settled level)']] },
+      { k: 'unit', l: 'Unit under test', t: 'int', note: '0 … ' + (G.H - 1) },
+      { k: 'xg', l: 'Gate input x1', t: 'int', note: '0 … ' + (G.I - 1) }, { k: 'xs', l: 'Step input x2', t: 'int', note: 'Must differ from x1.' },
+      { k: 'w', l: 'w_z = W_z[unit, x1]', t: 'num', show: upd }, { k: 'b', l: 'b_z', t: 'num', show: upd },
+      { k: 'wR', l: 'w_r = W_r[unit, x1]', t: 'num', show: rst }, { k: 'bR', l: 'b_r', t: 'num', show: rst },
+      { k: 'bzR', l: 'b_z (fixed)', t: 'num', show: rst, note: P => 'z = ' + fmt(sig(f32(+P.bzR || 0)), 5) + '. Sets how fast each record settles.' },
+      { k: 'x1min', l: 'Lowest x1', t: 'num', show: upd },
+      { k: 'x1max', l: 'Highest x1', t: 'num', show: upd, note: P => { const [a, c] = uR(P);
+        return 'u from ' + fmt(a, 2) + ' to ' + fmt(c, 2) + ', z from ' + fmt(sig(a), 4) + ' to ' + fmt(sig(c), 4) + ', τ = 1 + e^u from ' + fsig(1 + Math.exp(a), 3) + ' to ' + fsig(1 + Math.exp(c), 3) + ' samples.'; } },
+      { k: 'x1minR', l: 'Lowest x1', t: 'num', show: rst },
+      { k: 'x1maxR', l: 'Highest x1', t: 'num', show: rst, note: P => { const [a, c] = uR(P);
+        return 'u from ' + fmt(a, 2) + ' to ' + fmt(c, 2) + ', r from ' + fmt(sig(a), 4) + ' to ' + fmt(sig(c), 4) + ', small-signal DC gain up to ' + fmt(dB(1 / (1 - sig(c))), 1) + ' dB.'; } },
+      { k: 'nlev', l: 'Number of x1 levels', t: 'int' },
+      { k: 'steps', l: 'Step sizes s', t: 'text', note: P => rst(P) ? 'List. r comes out exactly at any s, but resolution drops as |h∞| nears 1.' : 'List. Two or more sizes check that τ does not depend on s.' },
+      { k: 'pre', l: 'Samples before the step (x2 = 0)', t: 'int', note: 'h must stay at 0 here while x1 sits at its new level. A glitch or drift on the device points to gate-to-state coupling.' },
+      { k: 'ktau', l: 'Record after the step (time constants)', t: 'num', note: 'At least 20 samples, so fast records settle fully. τ grows like e^u, so the slowest levels dominate bench time.' },
+      { k: 'order', l: 'Record order', t: 'seg', o: [['shuffled', 'Shuffled'], ['ascending', 'Ascending x1']], note: 'Shuffling keeps slow drift during a session from looking like a sigmoid shape error.' }];
+  },
+  build(G, P) {
+    const { I, H, fs } = G;
+    if (I < 2) return { err: 'This test needs at least 2 inputs: one sets the gate, one steps the candidate.' };
+    const reset = P.mode === 'reset', gate = reset ? 0 : 1, gn = reset ? 'r' : 'z';
+    const k = unitOf(P.unit, H), g = inOf(P.xg, I); let si = inOf(P.xs, I); if (si === g) si = (g + 1) % I;
+    const w = emptyW(I, H);
+    setW(w, gate, k, g, +(reset ? P.wR : P.w) || 0); setB(w, gate, k, +(reset ? P.bR : P.b) || 0); setW(w, 2, k, si, 1);
+    if (reset) { setU(w, 2, k, k, 1); setB(w, 1, k, +P.bzR || 0); }
+    const W32 = w.W[gate][k * I + g], B32 = w.b[gate][k], zF = reset ? sig(w.b[1][k]) : 0;
+    const lo = +(reset ? P.x1minR : P.x1min) || 0, hi = +(reset ? P.x1maxR : P.x1max) || 0, nl = clamp(Math.round(+P.nlev) || 9, 1, 60);
+    const levels = nl === 1 ? [r10(lo)] : Array.from({ length: nl }, (_, j) => r10(+(lo + (hi - lo) * j / (nl - 1)).toPrecision(6)));
+    const steps = [...new Set(String(P.steps).split(/[\s,;]+/).filter(t => t !== '').map(Number).filter(v => isFinite(v) && v !== 0).map(r10))].slice(0, 6);
+    if (!steps.length) return { err: 'Enter at least one nonzero step size.' };
+    const pairs = levels.flatMap(x1 => steps.map((s, sj) => ({ x1, s, sj })));
+    if (P.order !== 'ascending') { const rnd = mulberry(20261204); for (let i = pairs.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [pairs[i], pairs[j]] = [pairs[j], pairs[i]]; } }
+    const nPre = Number.isFinite(+P.pre) && P.pre !== '' ? clamp(Math.round(+P.pre), 0, 100000) : 20, kt = clamp(+P.ktau || 5, 1, 100);
+    const segs = [], rows = []; let capped = false, total = 0;
+    for (const p of pairs) {
+      const u = B32 + W32 * p.x1, q = sig(u), tauA = reset ? 1 / ((1 - zF) * (1 - q)) : 1 / (1 - q);
+      let T = nPre + Math.max(20, Math.ceil(kt * tauA)); if (T > 400000) { T = 400000; capped = true; }
+      const x1a = new Float64Array(T).fill(p.x1), x2a = new Float64Array(T); x2a.fill(p.s, nPre);
+      const h = simulate(w, [g, si], [x1a, x2a], T).out[k] || new Float64Array(T), F = stepFit(h, nPre);
+      const row = { ...p, u, q, T, F, seg: segs.length, tauA };
+      if (reset) { const rx = Math.abs(F.hinf) > 0 && Math.abs(F.hinf) < 1 ? (Math.atanh(F.hinf) - p.s) / F.hinf : NaN;
+        Object.assign(row, { hinf: fixedPt(p.s, q), hss: p.s / (1 - q), qx: rx, ux: logit(rx), us: NaN }); }
+      else Object.assign(row, { hinf: Math.tanh(p.s), tauS: -1 / Math.log(q), qx: 1 - 1 / F.tauA, ux: F.tauA > 1 ? Math.log(F.tauA - 1) : NaN, us: isFinite(F.tauS) ? logit(Math.exp(-1 / F.tauS)) : NaN });
+      segs.push({ T, data: [x1a, x2a], out: { [k]: h }, n0: nPre }); rows.push(row); total += T;
+    }
+    const pts = rows.filter(r => isFinite(r.ux)); let fitW = NaN, fitB = NaN;
+    if (pts.length >= 2) { const n = pts.length, sx = pts.reduce((a, r) => a + r.x1, 0), sy = pts.reduce((a, r) => a + r.ux, 0),
+      sxx = pts.reduce((a, r) => a + r.x1 * r.x1, 0), sxy = pts.reduce((a, r) => a + r.x1 * r.ux, 0), den = n * sxx - sx * sx;
+      if (den > 1e-12 * n * sxx) { fitW = (n * sxy - sx * sy) / den; fitB = (sy - fitW * sx) / n; } }
+    let maxErr = 0; for (const r of rows) maxErr = Math.max(maxErr, isFinite(r.ux) ? Math.abs(r.ux - r.u) : Infinity);
+    const us = rows.map(r => r.u), uMin = Math.min(...us), uMax = Math.max(...us), qs = rows.map(r => r.q), ts = rows.map(r => r.tauA);
+    const nFast = reset ? 0 : rows.filter(r => !isFinite(r.us)).length, wn = 'w_' + gn, bn = 'b_' + gn;
+    const ok = maxErr <= 0.01 && !capped;
+    const checks = [isFinite(maxErr) ? (maxErr <= 0.01 ? 'Fitting the expected records recovers u = ' + wn + '·x1 + ' + bn + ' within ' + fsig(maxErr, 2) + ' at every level (limit 0.01): the records are long enough for the ' + (reset ? 'settled-level' : 'area') + ' method.'
+      : 'Fitting the expected records misses u by up to ' + fsig(maxErr, 3) + ' (limit 0.01): lengthen the record after the step.') : 'Some records give no estimate of u: lengthen the record after the step, or check the step sizes.',
+      ...(capped ? ['At least one record was cut at 400,000 samples. Narrow the x1 range or shorten the record.'] : []),
+      ...(reset && rows.some(r => Math.abs(r.hinf) > 0.99) ? ['Some records settle above |h| = 0.99, where reading r from h∞ is very sensitive to noise. Lower s or the highest r.'] : [])];
+    const kp = [[wn, f32s(W32)], [bn, f32s(B32)], ...(reset ? [['z (fixed)', fmt(zF, 4)]] : []), ['u range', fmt(uMin, 2) + ' … ' + fmt(uMax, 2)],
+      [gn + ' range', fmt(Math.min(...qs), 4) + ' … ' + fmt(Math.max(...qs), 4)],
+      reset ? ['Max DC gain (small-signal)', fmt(dB(1 / (1 - Math.max(...qs))), 1) + ' dB'] : ['τ range (area)', fsig(Math.min(...ts), 3) + ' … ' + fsig(Math.max(...ts), 3) + ' samples'],
+      ['Records', String(rows.length)], ['Total samples', total.toLocaleString()], ['Bench time', fsig(total / fs, 3) + ' s']];
+    const common = ['- ' + rows.length + ' records (' + levels.length + ' x1 level' + (levels.length > 1 ? 's' : '') + ' × ' + steps.length + ' step size' + (steps.length > 1 ? 's' : '') + '), ' + (P.order === 'ascending' ? 'in ascending x1 order' : 'in shuffled order (fixed seed), so slow drift during a session does not look like a sigmoid shape error') + '. One segment per record, each starting from h = 0: reset the state between records, or hold x2 at 0 long enough for h to decay.',
+      '- Each record: x1 at its level from n = 0; x2 = 0 for ' + nPre + ' samples, then x2 = s from n_step = ' + nPre + ' to the end (' + kt + ' time constants, at least 20 samples). Total ' + total.toLocaleString() + ' samples, ' + fsig(total / fs, 4) + ' s at ' + fs + ' Hz. records.csv lists every record.',
+      '- Before the step, h~ = tanh(0) = 0, so h stays at exactly 0 while x1 sits at its new level. On the device, a glitch or drift there points to gate-to-state coupling.',
+      '- python fit_tau.py fits expected_h.csv and recovers ' + wn + ' and ' + bn + ' (a check of the method and record length). python fit_tau.py captured.csv does the same for your device and writes fit_results.csv.'];
+    const readme = reset ? ['Reset-gate mode. Unit ' + k + ': W_r[' + k + ', x' + g + '] = ' + f32s(W32) + ', b_r = ' + f32s(B32) + ', W_h[' + k + ', x' + si + '] = 1, U_h[' + k + ', ' + k + '] = 1 (feedback), b_z = ' + f32s(w.b[1][k]) + ' (z = ' + r10(zF) + '). All other parameters are 0.', '',
+      'After the step, h settles to the fixed point h_inf = tanh(s + r·h_inf), with r = σ(w_r·x1 + b_r). So r = (atanh(h_inf) − s)/h_inf exactly, at any amplitude; for small s, h_inf ≈ s/(1−r). Then logit(r) = ln(r/(1−r)) = w_r·x1 + b_r is a straight line against x1.', '',
+      'Diagnosis: slope error → W_r multiplier; offset → b_r; curvature → sigmoid shape. r should not depend on s. Reading r gets noisy as |h_inf| approaches 1, so keep s small for resolution and use a large s to check the exact formula.', '', ...common]
+      : ['Update-gate mode. Unit ' + k + ': W_z[' + k + ', x' + g + '] = ' + f32s(W32) + ', b_z = ' + f32s(B32) + ', W_h[' + k + ', x' + si + '] = 1. All U = 0 and b_r = 0, so r plays no role. All other parameters are 0.', '',
+      'After the step: h[n_step + m] = tanh(s)·(1 − z^(m+1)), with z = σ(w_z·x1 + b_z) and u = w_z·x1 + b_z.', '',
+      'Time constant, discrete time (this reference):',
+      '- Log-slope: fit ln(h_inf − h) over the 10–90% rise; τ = −1/ln z samples. Needs at least 3 samples in that window, so it is unavailable when z is small (' + nFast + ' of ' + rows.length + ' records here).',
+      '- Area: τ = Σ (h_inf − h)/(h_inf − h0), summed from the sample before the step. This equals 1/(1−z) = 1 + e^u samples exactly, the continuous-time formula τ0·(1 + e^u) with τ0 = one sample. So ln(τ_area − 1) = w_z·x1 + b_z.', '',
+      'Continuous-time circuits: τ = τ0/(1−z) = τ0·(1 + e^u). Drive u strongly negative to read τ0 (also the shortest record), then ln(τ/τ0 − 1) = w_z·x1 + b_z. python fit_tau.py captured.csv --ct does this with the log-slope τ, which does not depend on where the step falls between samples.', '',
+      'Diagnosis: slope error → W_z multiplier; offset → b_z; curvature → sigmoid shape. τ must not depend on s, because tanh sits before the filter: if it does, the nonlinearity is in the state node or the multiplier. Leakage caps τ below the ideal curve at high z and pulls h_inf below tanh(s); a W_z error shifts the curve without lowering h_inf.', '',
+      'Fitting: prefer the log-slope fit over the 10–90% rise (ignores the first samples, where a parasitic pole would bend the curve; curvature at the start is itself that signature) or the area method (robust to noise, but a parasitic pole adds its own time constant). Avoid the single-point time-to-63% estimate. fit_tau.py estimates h_inf from the end of the record plus the fitted exponential tail, so 3–5 time constants are enough.', '', ...common];
+    const resetNote = reset ? 'In this test b_hn = 0 and U_h is diagonal (the unit feeds only itself), so a reset-before implementation (U_h (r * h)) gives the same answer.' : 'In this test all U = 0 and b_hn = 0, so r plays no role and reset-before and reset-after implementations agree.';
+    const json = JSON.stringify({ test: 'sigmoid', mode: reset ? 'reset' : 'update', unit: k, gate_input: g, step_input: si, w: W32, b: B32, b_z_fixed: reset ? w.b[1][k] : null, sample_rate_hz: fs, samples_before_step: nPre, generator_version: TOOL_VERSION }, null, 2) + '\n';
+    return { w, cols: [g, si], obs: [k], k, g, si, segs, rows, steps, reset, gn, W32, B32, zF, fitW, fitB, nPre, nFast, fs, nCur: rows.length, ok, checks, kp, readme, resetNote, json };
+  },
+  view(T, R, P) {
+    const ti = clamp(P.cursor ?? 0, 0, R.rows.length - 1), r = R.rows[ti], gw = R.reset ? 'W_r' : 'W_z', bn = 'b_' + R.gn, wn = 'w_' + R.gn;
+    const sel = R.reset ? [['x1', String(r.x1)], ['s', String(r.s)], ['u', fmt(r.u, 4)], ['r', fmt(r.q, 5)], ['h∞ = tanh(s + r·h∞)', fmt(r.hinf, 5)], ['s/(1−r)', fmt(r.hss, 5)], ['r from record', fmt(r.qx, 5)], ['u from record', fmt(r.ux, 4)]]
+      : [['x1', String(r.x1)], ['s', String(r.s)], ['u', fmt(r.u, 4)], ['z', fmt(r.q, 5)], ['τ log-slope', fsig(r.tauS, 4) + ' samples'], ['τ area', fsig(r.tauA, 4) + ' samples'], ['τ area (time)', fsig(r.tauA / R.fs, 4) + ' s'], ['h∞ = tanh(s)', fmt(r.hinf, 5)]];
+    const head = R.reset ? ['#', 'x1', 's', 'u', 'r', 'h∞', 's/(1−r)', 'r from fit', 'u from fit', 'Samples'] : ['#', 'x1', 's', 'u', 'z', 'τ log-slope', 'τ area', 'h∞', 'u (area fit)', 'u (log-slope fit)', 'Samples'];
+    const cells = q => R.reset ? [q.x1, q.s, fmt(q.u, 4), fmt(q.q, 5), fmt(q.hinf, 5), fmt(q.hss, 5), fmt(q.qx, 5), fmt(q.ux, 4), q.T.toLocaleString()]
+      : [q.x1, q.s, fmt(q.u, 4), fmt(q.q, 5), fsig(q.tauS, 4), fsig(q.tauA, 4), fmt(q.hinf, 5), fmt(q.ux, 4), isFinite(q.us) ? fmt(q.us, 4) : '—', q.T.toLocaleString()];
+    const ex = R.reset ? 'u = logit(r) = ln(r/(1−r)), with r = (atanh(h∞) − s)/h∞ read from the settled level' : 'u = ln(τ − 1), with τ the area time constant in samples';
+    return '<div class="card col"><div><h2>' + R.gn + ' vs x1</h2><p class="sub">Dots: ' + R.gn + ' read from each expected record' + (R.reset ? ', r = (atanh(h∞) − s)/h∞.' : ', z = 1 − 1/τ with τ from the area method.') + ' Dashed: σ(' + wn + '·x1 + ' + bn + ') with the programmed weights. Solid: the same with the extracted ones.</p></div>' +
+      legend([...R.steps.map((s, j) => [stepCol(j), 's = ' + s]), ['var(--ref)', 'programmed', 1], ['var(--accent)', 'extracted']]) +
+      '<div class="fig"><svg id="sig-u" role="img" aria-label="Gate value versus x1"></svg></div>' +
+      kpis([['Extracted ' + wn, fmt(R.fitW, 4)], ['Extracted ' + bn, fmt(R.fitB, 4)], ['Programmed ' + wn, f32s(R.W32)], ['Programmed ' + bn, f32s(R.B32)]]) +
+      '<p class="note">How they are extracted: each record gives ' + ex + '. ' + (R.reset ? '' : 'In discrete time τ = 1/(1−z) = 1 + e^u exactly, so ln(τ − 1) = logit(z) = u. ') + 'A least-squares line through u against x1, over all records, gives ' + wn + ' as its slope and ' + bn + ' as its intercept. On the device, a slope error points to the ' + gw + ' multiplier, an offset to ' + bn + ', and curvature of u against x1 to the sigmoid shape.' +
+      (R.reset ? '' : ' The log-slope fit gives −1/ln z instead, which needs at least 3 samples in the 10–90% rise' + (R.nFast ? ' (' + R.nFast + ' of ' + R.rows.length + ' records rise faster than that)' : '') + '. For a continuous-time circuit, τ = τ0·(1 + e^u): read τ0 from the most negative u and use ln(τ/τ0 − 1).') + '</p></div>' +
+      '<div class="card col"><div class="col" data-live="rech"><div><h2>Record ' + (ti + 1) + ' of ' + R.rows.length + ': x1 = ' + r.x1 + ', s = ' + r.s + '</h2><p class="sub">Sample index relative to the step. Before it, x2 = 0 and h stays at exactly 0 while x1 holds its new level.</p></div>' +
+      legend([['var(--sx)', 'step input x' + R.si], ['var(--s1)', 'expected h' + R.k], ['var(--ref)', 'h∞', 1]]) +
+      '<div class="fig"><svg id="sig-step" role="img" aria-label="Step response of the selected record"></svg></div>' +
+      '<div><h3>Log-slope view</h3><p class="sub">ln((h∞ − h)/(h∞ − h0)) against samples since the step. Orange: the 10–90% rise used for the fit; dashed: fitted line, slope −1/τ. ' +
+      (isFinite(r.F.sl) ? 'On the device, curvature at the start is the signature of a parasitic pole.' : 'This record rises in fewer than 3 samples inside the window, so only the area method applies.') + '</p></div>' +
+      '<div class="fig short"><svg id="sig-log" role="img" aria-label="Log of remaining distance to the final value"></svg></div></div>' +
+      '<div class="cur"><button class="btn" data-act="prev" aria-label="Previous record">‹</button><input type="range" id="sig-cur" min="0" max="' + (R.rows.length - 1) + '" step="1" value="' + ti + '" aria-label="Selected record"><button class="btn" data-act="next" aria-label="Next record">›</button><span class="mono" data-live="lab">record ' + (ti + 1) + '</span></div>' +
+      '<div data-live="reck">' + kpis(sel) + '</div></div>' +
+      '<div class="card col" data-live="tbl"><h2>Expected values per record</h2><p class="sub">In record order (segment). τ in samples. "From fit" columns: the fit_tau.py method applied to the expected record.</p><div class="scroll"><table><thead><tr>' + head.map(h => '<th>' + esc(h) + '</th>').join('') + '</tr></thead><tbody>' +
+      R.rows.slice(0, 300).map((q, i) => '<tr class="' + (i === ti ? 'on' : '') + '"><td>' + (i + 1) + '</td>' + cells(q).map(v => '<td>' + esc(v) + '</td>').join('') + '</tr>').join('') + '</tbody></table></div></div>';
+  },
+  draw(T, R, P) {
+    const eu = document.getElementById('sig-u'), es = document.getElementById('sig-step'), el = document.getElementById('sig-log'); if (!eu) return;
+    const xs = R.rows.map(r => r.x1), lo = Math.min(...xs), hi = Math.max(...xs), pad = hi > lo ? (hi - lo) * 0.05 : 1, xr = [lo - pad, hi + pad];
+    const dense = Array.from({ length: 200 }, (_, i) => xr[0] + (xr[1] - xr[0]) * i / 199), prog = dense.map(x => sig(R.B32 + R.W32 * x));
+    const fitc = isFinite(R.fitW) && isFinite(R.fitB) ? [{ x: dense, y: dense.map(x => sig(R.fitB + R.fitW * x)), color: 'var(--accent)', width: 2 }] : [];
+    const ser = R.steps.map((s, j) => { const rr = R.rows.filter(r => r.sj === j && isFinite(r.qx)).sort((a, b) => a.x1 - b.x1);
+      return { x: rr.map(r => r.x1), y: rr.map(r => r.qx), color: stepCol(j), dots: true, dotsOnly: true, r: j ? 3 : 5 }; });
+    const [y0, y1] = yRange([prog, ...ser.map(s => s.y)], 0.06, 0.05);
+    chart(eu, { x: { min: xr[0], max: xr[1], label: 'x1' }, y: { min: Math.max(y0, -0.05), max: Math.min(y1, 1.05), label: R.gn }, series: [...fitc, { x: dense, y: prog, color: 'var(--ref)', dash: '6 4', width: 1.5 }, ...ser] });
+    const ti = clamp(P.cursor ?? 0, 0, R.rows.length - 1), r = R.rows[ti], sg = R.segs[r.seg], h = sg.out[R.k], x2 = sg.data[1], n = Array.from(h, (_, i) => i - R.nPre);
+    const [a, b] = yRange([[0, r.hinf], h, x2]);
+    chart(es, { x: { min: n[0], max: n[n.length - 1], label: 'Samples since the step' }, y: { min: a, max: b, label: 'Value' }, hlines: [{ y: r.hinf, color: 'var(--ref)' }],
+      series: [{ x: n, y: x2, color: 'var(--sx)', width: 1.5 }, { x: n, y: Array.from(h), color: 'var(--s1)', width: 2.25, dots: h.length <= 80, r: 2.5 }] });
+    const F = r.F, d = F.hinf - F.h0, mm = [], ee = [], wm = [], we = [];
+    for (let j = 0; j <= h.length - R.nPre; j++) { const v = j ? h[R.nPre + j - 1] : F.h0, e = d ? (F.hinf - v) / d : 0;
+      if (e > 1e-6) { mm.push(j - 1); ee.push(Math.log(e)); if (e >= 0.1 && e <= 0.9) { wm.push(j - 1); we.push(Math.log(e)); } } }
+    const mx = [mm.length ? mm[0] : -1, Math.max(mm.length ? mm[mm.length - 1] : 0, (mm.length ? mm[0] : -1) + 1)];
+    const fit = isFinite(F.sl) ? [{ x: mx, y: mx.map(m => F.ic + F.sl * m), color: 'var(--ref)', dash: '6 4', width: 1.5 }] : [];
+    const [c0, c1] = yRange([ee, ...(fit.length ? [fit[0].y] : [])], 0.08, 1);
+    chart(el, { x: { min: mx[0], max: mx[1], label: 'Samples since the step' }, y: { min: c0, max: c1, label: 'ln(remaining)' },
+      series: [{ x: mm, y: ee, color: 'var(--s1)', width: 1.5, dots: mm.length <= 80, r: 2.5 }, ...fit, { x: wm, y: we, color: 'var(--s2)', dots: true, dotsOnly: true, r: 3.5 }] });
+  },
+  pkg: [['records.csv', 'x1, s, expected u, gate, τ, h∞ per record'], ['test.json', 'configuration read by fit_tau.py'], ['fit_tau.py', 'extract τ or r per record and fit u = w·x1 + b']],
+  files: R => {
+    let s = 'segment,x1,s,n_step,n_samples,u,' + R.gn + (R.reset ? ',h_inf_expected,h_inf_small_signal\n' : ',tau_slope_samples,tau_area_samples,h_inf_expected\n');
+    R.rows.forEach((q, i) => { s += [i, q.x1, q.s, R.nPre, q.T, r10(q.u), r10(q.q), ...(R.reset ? [r10(q.hinf), r10(q.hss)] : [r10(q.tauS), r10(q.tauA), r10(q.hinf)])].join(',') + '\n'; });
+    return [{ name: 'records.csv', data: s, desc: 'One row per record (segment): x1 level, step size s, step sample n_step, length, u = w·x1 + b, the gate value' + (R.reset ? ', and the settled level h_inf (exact fixed point and small-signal s/(1−r)).' : ', the log-slope and area time constants in samples, and h_inf = tanh(s).') },
+      { name: 'test.json', data: R.json, desc: 'Mode, unit, gate and step inputs, w and b (exact float32 values), sample rate. Read by fit_tau.py.' },
+      { name: 'fit_tau.py', data: FIT_TAU, desc: 'Extracts τ (update mode) or r (reset mode) from each record and fits u = w·x1 + b: python fit_tau.py (expected_h.csv) or python fit_tau.py captured.csv [--ct] [--tau0 SECONDS] [--tol U].' }];
+  } },
+{ id: 'rstat', name: 'Recurrent (static)', title: 'Recurrent path, static',
+  catches: 'Checks an off-diagonal recurrent weight with constant inputs. Unit A adds up its inputs (as in the MAC test); unit B reads only h_A through U_h[B, A] = 1, so h_B ≈ h_A one sample later. A wrong row/column in U shows up as h_B staying at 0 or a different unit moving.',
+  defaults: G => ({ unitA: 0, unitB: Math.min(1, G.H - 1), inputs: '0-' + Math.min(2, G.I - 1), target: 0.1, N: 20, edits: {} }),
+  fields: G => [{ k: 'unitA', l: 'Unit A (adder)', t: 'int', note: '0 … ' + (G.H - 1) }, { k: 'unitB', l: 'Unit B (reads h_A)', t: 'int', note: 'Must differ from A.' },
+    { k: 'inputs', l: 'Inputs that receive a constant', t: 'text', note: 'List or ranges. Other inputs stay at 0.' },
+    { k: 'target', l: 'Target Σ w·c for the defaults', t: 'num' }, { k: 'N', l: 'Samples', t: 'int' }],
+  build(G, P) {
+    const { I, H } = G; if (H < 2) return { err: 'This test needs at least 2 hidden units.' };
+    const A = unitOf(P.unitA, H); let B = unitOf(P.unitB, H); if (B === A) B = (A + 1) % H;
+    const rows = macRows(P, I), w = emptyW(I, H);
+    rows.forEach(r => setW(w, 2, A, r.i, r.w)); setU(w, 2, B, A, 1);
+    [A, B].forEach(u => { setB(w, 1, u, BZ_CLOSED); setB(w, 0, u, BR_OPEN); });
+    const N = clamp(Math.round(+P.N) || 20, 3, 100000), data = rows.map(r => new Float64Array(N).fill(r10(r.c)));
+    const sm = simulate(w, rows.map(r => r.i), data, N), z0 = new Float64Array(N);
+    const hA = sm.out[A] || z0, hB = sm.out[B] || z0;
+    const s = rows.reduce((a, r) => a + f32(r.w) * r10(r.c), 0), th = Math.tanh(s), thB = Math.tanh(sig(BR_OPEN) * th);
+    const linA = s ? Math.abs(th - s) / Math.abs(s) : 0, linB = th ? Math.abs(thB - th) / Math.abs(th) : 0, ok = rows.length > 0 && linA <= 0.01 && linB <= 0.01;
+    return { w, cols: rows.map(r => r.i), obs: [A, B], A, B, segs: [{ T: N, data, out: { [A]: hA, [B]: hB } }], rows, s, th, thB, hA, hB, ok,
+      checks: rows.length ? [linA <= 0.01 && linB <= 0.01 ? 'h_A is within ' + fmt(linA * 100, 2) + '% of Σ and h_B within ' + fmt(linB * 100, 2) + '% of h_A: linear range OK (limit 1%).' : 'Outside the linear range (limit 1%): h_A vs Σ ' + fmt(linA * 100, 2) + '%, h_B vs h_A ' + fmt(linB * 100, 2) + '%. Reduce the sum.'] : ['Select at least one input.'],
+      readme: ['Unit A = ' + A + ' adds up the constant inputs (W_h row ' + A + '). Unit B = ' + B + ' has no input weights; it reads h_A through U_h[' + B + ', ' + A + '] = 1. Both units: update gate closed (b_z = ' + BZ_CLOSED + '), reset gate open (b_r = ' + BR_OPEN + ', r = ' + fsig(sig(BR_OPEN), 6) + ').', '',
+        '| Input | Constant c | Weight w |', '|---|---|---|', ...rows.map(r => '| x' + r.i + ' | ' + r10(r.c) + ' | ' + f32s(f32(r.w)) + ' |'), '',
+        '- Σ w·c = ' + r10(s) + '; h_A → tanh(Σ) = ' + r10(th), '- h_B → tanh(r·h_A) = ' + r10(thB) + ', one sample behind h_A (h_B[0] = 0).',
+        '- Reset-before implementations use r_A instead of r_B in the h_B update; both are σ(' + BR_OPEN + '), so the result is identical.', '- All other units stay at exactly 0.'] };
+  },
+  view(T, R) {
+    return '<div class="card col"><div><h2>h_A and h_B vs time</h2><p class="sub">Constants are applied from n = 0. h_B copies h_A through the recurrent weight, one sample later.</p></div>' +
+      legend([['var(--s1)', 'h' + R.A + ' (A)'], ['var(--s2)', 'h' + R.B + ' (B)'], ['var(--ref)', 'Σ w·c', 1]]) +
+      '<div class="fig"><svg id="rstat-t" role="img" aria-label="Unit outputs over time"></svg></div>' +
+      kpis([['Σ w·c', fmt(R.s, 6)], ['h_A final', fmt(R.hA[R.hA.length - 1], 6)], ['h_B final', fmt(R.hB[R.hB.length - 1], 6)], ['h_B[0]', fmt(R.hB[0], 6)]]) + '</div>' +
+      '<div class="card col"><h2>Inputs and weights of unit A</h2>' + macTable(R.rows, R.s) + '</div>';
+  },
+  draw(T, R) { const el = document.getElementById('rstat-t'); if (!el) return; const hA = [0, ...R.hA], hB = [0, ...R.hB], n = hA.map((_, i) => i - 1), [a, b] = yRange([[0, R.s], hA, hB]);
+    chart(el, { x: { min: -1, max: n.length - 2, label: 'Sample n (n = −1: initial state 0)' }, y: { min: a, max: b, label: 'h' }, hlines: [{ y: R.s, color: 'var(--ref)' }],
+      series: [{ x: n, y: hA, color: 'var(--s1)', width: 2.25, dots: n.length <= 61, r: 3 }, { x: n, y: hB, color: 'var(--s2)', width: 2.25, dots: n.length <= 61, r: 3 }] }); } },
+
+{ id: 'rdyn', name: 'Recurrent (dynamic)', title: 'Recurrent path, dynamic',
+  catches: 'Unit A is a first-order low-pass filter (update-gate configuration). Unit B reads h_A through U_h[B, A] = 1. Copy mode: B has its update gate closed, so h_B ≈ h_A delayed by one sample. Cascade mode: B filters too, giving a second-order response. Checks off-diagonal recurrent wiring under a dynamic signal.',
+  defaults: G => ({ unitA: 0, unitB: Math.min(1, G.H - 1), input: 0, mode: 'copy', bz: 3, bzB: 3, amp: 0.1, off: 0, fmin: +(G.fs / 2000).toPrecision(3), fmax: +(G.fs * 0.4).toPrecision(3), npts: 15, periods: 4, tol: 0.5, cursor: 7 }),
+  fields: G => [{ k: 'mode', l: 'Unit B', t: 'seg', o: [['copy', 'Copy (h_B ≈ h_A)'], ['cascade', 'Cascade (2nd order)']] },
+    { k: 'unitA', l: 'Unit A (filter)', t: 'int', note: '0 … ' + (G.H - 1) }, { k: 'unitB', l: 'Unit B (reads h_A)', t: 'int', note: 'Must differ from A.' }, { k: 'input', l: 'Input unit A reads', t: 'int', note: '0 … ' + (G.I - 1) },
+    { k: 'bz', l: 'b_z of unit A', t: 'num', note: P => 'z_A = ' + fmt(sig(f32(+P.bz || 0)), 5) },
+    { k: 'bzB', l: 'b_z of unit B', t: 'num', show: P => P.mode === 'cascade', note: P => 'z_B = ' + fmt(sig(f32(+P.bzB || 0)), 5) },
+    ...bodeFields(G)],
+  build(G, P) {
+    const { I, H, fs } = G; if (H < 2) return { err: 'This test needs at least 2 hidden units.' };
+    const A = unitOf(P.unitA, H); let B = unitOf(P.unitB, H); if (B === A) B = (A + 1) % H;
+    const i = inOf(P.input, I), w = emptyW(I, H), casc = P.mode === 'cascade';
+    setW(w, 2, A, i, 1); setB(w, 1, A, +P.bz || 0); setB(w, 0, A, BR_OPEN);
+    setU(w, 2, B, A, 1); setB(w, 1, B, casc ? +P.bzB || 0 : BZ_CLOSED); setB(w, 0, B, BR_OPEN);
+    const zA = sig(w.b[1][A]), zB = sig(w.b[1][B]), rB = sig(w.b[0][B]);
+    const lin = (wv, oi) => { const [m1, p1] = sect(zA, zA, wv); if (!oi) return [m1, p1]; const [m2, p2] = sect(zB, zB, wv); return [m1 * m2 * rB, p1 + p2 - wv]; };
+    const b = bodeRun(G, P, w, i, [A, B], lin, Math.max(zA, zB)), tol = +P.tol || 0.5;
+    const worst = Math.max(...b.res.flatMap(q => q.u.map(u => Math.abs(u.dev))));
+    const fc = cutoff(zA, fs);
+    return { w, cols: [i], col: i, obs: [A, B], A, B, segs: b.segs, b, lin, fs, ok: worst <= tol && !b.capped,
+      checks: [worst <= tol ? 'Exact GRU and linear model agree within ' + fmt(worst, 3) + ' dB for both units (limit ' + tol + ' dB): linear range OK.' : 'Exact GRU and linear model differ by up to ' + fmt(worst, 3) + ' dB (limit ' + tol + ' dB): reduce the amplitude or offset.',
+        ...(b.capped ? ['At least one tone was cut at 400,000 samples before settling.'] : [])],
+      kp: [['z_A', fmt(zA, 5)], ['z_B', fmt(zB, 5)], ['Unit A cutoff', isFinite(fc) ? fsig(fc, 4) + ' Hz' : '> Nyquist'], ['Max |tanh arg|', fmt(b.maxArg, 3)], ['Total samples', b.total.toLocaleString()]],
+      readme: ['Unit A = ' + A + ' reads x' + i + ' through W_h = 1 and filters it (z_A = σ(' + f32s(w.b[1][A]) + ') = ' + r10(zA) + '). Unit B = ' + B + ' reads h_A through U_h[' + B + ', ' + A + '] = 1, ' + (casc ? 'and filters it again (z_B = ' + r10(zB) + '): a second-order cascade.' : 'with its update gate closed (z_B = ' + fsig(zB, 3) + '): h_B ≈ h_A delayed by one sample.'), '',
+        'Small-signal model: H_A = (1−z_A)/(1 − z_A e^(−jω)); H_B = H_A · r_B · e^(−jω) · (1−z_B)/(1 − z_B e^(−jω)), with r_B = σ(' + BR_OPEN + ').', '',
+        '- Unit A −3 dB cutoff: ' + (isFinite(fc) ? r10(fc) + ' Hz' : 'above Nyquist'),
+        '- Input: one segment per tone, x = ' + b.off + ' + ' + b.A + '·sin(2π f n / fs), ' + b.tones.length + ' tones from ' + b.fmin + ' to ' + b.fmax + ' Hz, each from h = 0.',
+        '- Largest deviation of the exact GRU from the linear model: ' + r10(worst) + ' dB. Largest |tanh argument|: ' + r10(b.maxArg) + '.',
+        '- Both units have b_r = ' + BR_OPEN + ', so reset-before and reset-after implementations agree.'] };
+  },
+  view(T, R, P) { return bodeView(T, R, P, ['h' + R.A + ' (A)', 'h' + R.B + ' (B)']); },
+  draw(T, R, P) { bodeDraw(T, R, P, ['h' + R.A + ' (A)', 'h' + R.B + ' (B)']); },
+  files: R => bodeFiles(R) },
+];
+
+/* ---------- state, persistence ---------- */
+const KEY = 'gru-kat-v1';
+let G = { I: 3, H: 8, fs: 1000 }, PS = {}, cur = 'mac';
+try { const s = JSON.parse(localStorage.getItem(KEY) || 'null'); if (s) { G = { ...G, ...s.G }; PS = s.PS || {}; cur = s.cur || cur; } } catch (e) {}
+TESTS.forEach(T => { PS[T.id] = { ...T.defaults(G), ...(PS[T.id] || {}) }; });
+if (!TESTS.some(T => T.id === cur)) cur = 'mac';
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify({ G, PS, cur })); } catch (e) {} };
+
+/* ---------- downloads ---------- */
+let dl = null;
+(async () => { try { if (window.claude && window.claude.use) dl = await window.claude.use('downloads'); } catch (e) {} })();
+async function saveFile(name, bytes) {
+  const blob = new Blob([bytes], { type: 'application/zip' });
+  if (dl) { try { await dl.save({ filename: name, data: blob }); return 'saved'; } catch (e) {
+    if (e && /type|data/i.test(String(e.message || e))) { try { await dl.save({ filename: name, data: bytes }); return 'saved'; } catch (e2) { throw e2; } } throw e; } }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000); return 'started';
+}
+
+/* ---------- rendering ---------- */
+const $ = id => document.getElementById(id);
+let R = null;
+function renderGlobal() {
+  $('gI').value = G.I; $('gH').value = G.H; $('gFs').value = G.fs;
+  $('gNote').textContent = 'Shared by all tests. Weights follow PyTorch torch.nn.GRU (gate order r, z, n; reset applied after U_h). Every package holds weights.npz, one CSV per matrix, the test signals, run_test.py and a README.';
+}
+function renderTabs() {
+  $('tabs').innerHTML = TESTS.map(T => '<button class="tab" role="tab" id="tab-' + T.id + '" aria-selected="' + (T.id === cur) + '" aria-controls="panel">' + esc(T.name) + '</button>').join('');
+  TESTS.forEach(T => { $('tab-' + T.id).onclick = () => { cur = T.id; save(); renderTabs(); refresh(); }; });
+}
+function fieldHTML(T, f, P) {
+  if (f.show && !f.show(P)) return '';
+  const note = typeof f.note === 'function' ? f.note(P) : f.note, id = T.id + '-' + f.k;
+  let ctl;
+  if (f.t === 'seg') ctl = '<div class="seg" role="group" aria-label="' + esc(f.l) + '">' + f.o.map(([v, l]) => '<button data-seg="' + f.k + '" data-v="' + v + '" aria-pressed="' + (P[f.k] === v) + '">' + esc(l) + '</button>').join('') + '</div>';
+  else ctl = '<input class="n" id="' + id + '" data-k="' + f.k + '" data-t="' + f.t + '" type="' + (f.t === 'text' ? 'text' : 'number') + '" step="' + (f.t === 'int' ? 1 : 'any') + '" value="' + esc(P[f.k]) + '">';
+  return '<div class="f">' + (f.t === 'seg' ? '<span class="fl">' + esc(f.l) + '</span>' : '<label for="' + id + '">' + esc(f.l) + '</label>') + ctl + (note ? '<div class="note">' + esc(note) + '</div>' : '') + '</div>';
+}
+function refresh(onlyFigures) {
+  const T = TESTS.find(t => t.id === cur), P = PS[cur];
+  R = T.build(G, P);
+  const files = R.err ? [] : [['weights.npz', 'PyTorch state_dict, float32'], ['weights_csv/', 'W_r, W_z, W_h, U_r, U_z, U_h, b_r, b_z, b_h, b_hn'], ['input_x.csv', R.segs.length + ' segment' + (R.segs.length > 1 ? 's' : '') + ', inputs ' + R.cols.map(i => 'x' + i).join(', ')], ['expected_h.csv', 'units ' + R.obs.map(k => 'h' + k).join(', ')],
+    ...(T.pkg || (T.files ? [['expected_response.csv', 'gain, phase, DC per tone']] : [])), ['run_test.py', 'load into PyTorch, run, PASS/FAIL'], ['README.md', 'what is what, for people and agents']];
+  const left = '<div class="col"><div class="card"><h2>' + esc(T.title) + '</h2><p class="sub">' + esc(T.catches) + '</p>' + T.fields(G).map(f => fieldHTML(T, f, P)).join('') +
+    '<div class="f"><button class="btn" data-act="reset">Reset this test to defaults</button></div></div>' +
+    '<div class="card col"><h2>Test package</h2>' + (R.err ? '' : '<div class="files">' + files.map(([n, d]) => '<div><code>' + esc(n) + '</code><br><span class="note">' + esc(d) + '</span></div>').join('') + '</div>') +
+    '<button class="btn primary" data-act="dl"' + (R.err ? ' disabled' : '') + '>Download .zip</button><div class="msg" id="dlmsg" role="status"></div></div></div>';
+  const right = R.err ? '<div class="card">' + stat(false, R.err) + '</div>' : '<div class="col">' + (R.kp ? '<div class="card">' + kpis(R.kp) + '</div>' : '') +
+    '<div class="col">' + R.checks.map((c, i) => stat(i === 0 ? R.ok : false, c)).join('') + '</div>' + T.view(T, R, P) +
+    '<div class="card col"><h2>Nonzero weights</h2><p class="sub">Everything else in the ' + G.H + '-unit, ' + G.I + '-input GRU is 0.</p><div class="scroll"><table><thead><tr><th>Tensor</th><th>Unit (row)</th><th>Column</th><th>Value</th></tr></thead><tbody>' +
+    nonzeros(R.w).slice(0, 80).map(([t, k, c, v]) => '<tr><td>' + t + '</td><td>' + k + '</td><td>' + (c || '—') + '</td><td>' + f32s(v) + '</td></tr>').join('') + '</tbody></table></div></div></div>';
+  if (onlyFigures && $('right')) { $('right').innerHTML = right; } else $('panel').innerHTML = '<div class="panel"><div id="left">' + left + '</div><div id="right">' + right + '</div></div>';
+  bind(T, P); if (!R.err) T.draw(T, R, P, G);
+}
+// Cursor moves update only the cursor-dependent sections (data-live), so the slider and the Bode plots
+// stay in the page and keep the pointer while dragging.
+function moveCursor(T, P) {
+  save();
+  const tmp = document.createElement('div'); tmp.innerHTML = T.view(T, R, P);
+  document.querySelectorAll('#right [data-live]').forEach(el => { const n = tmp.querySelector('[data-live="' + el.dataset.live + '"]'); if (n) el.innerHTML = n.innerHTML; });
+  const s = $(T.id + '-cur'); if (s && +s.value !== P.cursor) s.value = P.cursor;
+  T.draw(T, R, P, G);
+}
+function bind(T, P) {
+  const panel = $('panel');
+  panel.querySelectorAll('input[data-k]').forEach(el => { el.onchange = () => { const f = el.dataset.t;
+    P[el.dataset.k] = f === 'text' ? el.value : (el.value === '' ? P[el.dataset.k] : +el.value); save(); refresh(); }; });
+  panel.querySelectorAll('[data-seg]').forEach(el => { el.onclick = () => { const k = el.dataset.seg, v = el.dataset.v;
+    // Reset mode adds loop gain 1/(1−r), so the default tone amplitude drops to keep tanh in its linear range.
+    if (T.id === 'state' && k === 'mode' && P.mode !== v && +P.amp === (v === 'reset' ? 0.1 : 0.03)) P.amp = v === 'reset' ? 0.03 : 0.1;
+    P[k] = v; save(); refresh(); }; });
+  panel.querySelectorAll('input[data-edit]').forEach(el => { el.onchange = () => { if (el.value === '') return; P.edits = P.edits || {}; const i = el.dataset.edit;
+    P.edits[i] = { ...(P.edits[i] || {}), [el.dataset.f]: +el.value }; save(); refresh(); }; });
+  const cursorEl = $(T.id + '-cur'); if (cursorEl) cursorEl.oninput = () => { P.cursor = +cursorEl.value; moveCursor(T, P); };
+  panel.querySelectorAll('[data-act]').forEach(el => { el.onclick = () => act(el.dataset.act, T, P); });
+}
+function packageFiles(T, P, R) { // every file of a test package, as [{name, data}]
+  const extra = T.files ? T.files(R) : []; R.extraFiles = extra;
+  return [{ name: 'weights.npz', data: npz(R.w) }, ...weightCSVs(R.w), ...signalCSVs(R), ...extra.map(f => ({ name: f.name, data: f.data })),
+    { name: 'run_test.py', data: RUN_TEST }, { name: 'README.md', data: readme(G, T, P, R) }];
+}
+async function act(a, T, P) {
+  if (a === 'prev' || a === 'next') { P.cursor = clamp((P.cursor || 0) + (a === 'next' ? 1 : -1), 0, (R.nCur ?? R.b.tones.length) - 1); moveCursor(T, P); return; }
+  if (a === 'reset') { PS[T.id] = T.defaults(G); save(); refresh(); return; }
+  if (a === 'dl') {
+    const msg = $('dlmsg'); msg.textContent = 'Building package…';
+    await new Promise(r => setTimeout(r, 20));
+    try {
+      const files = packageFiles(T, P, R);
+      const name = 'gru_kat_' + T.id + '_' + G.I + 'x' + G.H + '.zip', bytes = zip(files.map(f => ({ name: name.replace('.zip', '') + '/' + f.name, data: f.data })));
+      const res = await saveFile(name, bytes);
+      msg.textContent = (res === 'saved' ? 'Saved ' : 'Download started: ') + name + ' (' + files.length + ' files, ' + (bytes.length / 1024).toFixed(0) + ' kB).';
+    } catch (e) { msg.textContent = 'Could not save the file' + (e && e.message ? ': ' + e.message : '.'); }
+  }
+}
+function setGlobal() {
+  const I = clamp(Math.round(+$('gI').value) || G.I, 1, 1024), H = clamp(Math.round(+$('gH').value) || G.H, 1, 1024), fs = +$('gFs').value > 0 ? +$('gFs').value : G.fs;
+  const fsChanged = fs !== G.fs; G = { I, H, fs };
+  if (fsChanged) TESTS.forEach(T => { if ('fmin' in PS[T.id]) { const d = T.defaults(G); PS[T.id].fmin = d.fmin; PS[T.id].fmax = d.fmax; } });
+  save(); renderGlobal(); refresh();
+}
+['gI', 'gH', 'gFs'].forEach(id => { $(id).onchange = setGlobal; });
+// Before the first Zenodo release there is no DOI yet: hide the lines that would show it.
+if (TOOL_DOI.startsWith('@@')) document.querySelectorAll('.doiref').forEach(el => { el.hidden = true; });
+renderGlobal(); renderTabs(); refresh();
+let rt; const ro = new ResizeObserver(() => { clearTimeout(rt); rt = setTimeout(() => { const T = TESTS.find(t => t.id === cur); if (R && !R.err) T.draw(T, R, PS[cur], G); }, 80); });
+ro.observe($('panel'));
+window.__kat = { TESTS, version: TOOL_VERSION, G: () => G, PS, build: (id) => TESTS.find(t => t.id === id).build(G, PS[id]),
+  // For automated checks: build one test with the current settings and return its package files (binary files as Uint8Array).
+  package: (id) => { const T = TESTS.find(t => t.id === id), P = PS[id], R1 = T.build(G, P); if (R1.err) throw new Error(R1.err); return packageFiles(T, P, R1); },
+  defaults: (id) => { PS[id] = TESTS.find(t => t.id === id).defaults(G); }, npz, zip, weightCSVs, signalCSVs, readme, RUN_TEST, setPS: (id, o) => Object.assign(PS[id], o), setG: o => { G = { ...G, ...o }; } };
+}
+</script>
+</body>
+</html>

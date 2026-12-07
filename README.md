@@ -1,8 +1,7 @@
-# RNN-KAT
-# RNN known-answer test generator
+# GRU known-answer test generator
 
 <!-- release -->
-**Version 0.9.0-beta** · [Open the tool](@@PAGES_URL@@) · [Source](@@REPO_URL@@)
+**Version 0.9.0-beta** · [Open the tool](https://kmodame.github.io/RNN-KAT/) · [Source](https://github.com/kmodame/RNN-KAT)
 <!-- /release -->
 
 A single-file, offline web page that generates **known-answer tests for analog and mixed-signal GRU (gated recurrent unit) circuits**. Contrived weights turn a GRU into circuits with an exact, known response. For each test the page simulates the exact PyTorch GRU equations and exports PyTorch-compatible weights, test inputs, expected outputs and scripts that check a device or model against them.
