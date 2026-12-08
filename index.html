@@ -118,10 +118,10 @@ td input.n{width:96px;min-height:34px;font-size:13px}
   <!-- Release fields: each data-rel element is filled by tools/set_release.py from release.json. -->
   <div><h2>Version</h2>
     <p>GRU known-answer test generator <span class="mono" data-rel="version">0.9.0-beta</span>.</p>
-    <p class="doiref">DOI (all versions): <a data-rel="doi" href="https://doi.org/@@CONCEPT_DOI@@">@@CONCEPT_DOI@@</a></p>
+    <p class="doiref">DOI (all versions): <a data-rel="doi" href="https://doi.org/10.5281/zenodo.24984840">10.5281/zenodo.24984840</a></p>
     <p>Source and issues: <a data-rel="repo" href="https://github.com/kmodame/RNN-KAT">https://github.com/kmodame/RNN-KAT</a></p></div>
   <div><h2>How to cite</h2>
-    <p><span data-rel="authors">Kofi Odame</span> (<span data-rel="year">2026</span>). <i>GRU known-answer test generator</i> (version <span data-rel="version">0.9.0-beta</span>) [Software]. Zenodo.<span class="doiref"> <a data-rel="doi" href="https://doi.org/@@CONCEPT_DOI@@">https://doi.org/@@CONCEPT_DOI@@</a></span></p>
+    <p><span data-rel="authors">Kofi Odame</span> (<span data-rel="year">2026</span>). <i>GRU known-answer test generator</i> (version <span data-rel="version">0.9.0-beta</span>) [Software]. Zenodo.<span class="doiref"> <a data-rel="doi" href="https://doi.org/10.5281/zenodo.24984840">https://doi.org/10.5281/zenodo.24984840</a></span></p>
     <p class="doiref">For exact reproducibility, cite the version DOI of the release you used, listed on the Zenodo record.</p></div>
   <div><h2>License</h2>
     <p>Code: MIT License. Documentation and generated README files: CC BY 4.0. Generated weights and signals carry no restrictions.</p>
@@ -146,7 +146,7 @@ const fsig = (v, p = 5) => { if (v === 0) return '0'; const a = Math.abs(v); ret
 const f32s = v => { if (v === 0) return '0'; for (let p = 1; p <= 9; p++) { const s = v.toPrecision(p); if (f32(+s) === v) return String(+s); } return String(v); };
 const GATES = ['r', 'z', 'h'];
 // Release fields, filled by tools/set_release.py from release.json.
-const TOOL_VERSION = '0.9.0-beta', TOOL_DOI = '@@CONCEPT_DOI@@', TOOL_URL = 'https://kmodame.github.io/RNN-KAT/';
+const TOOL_VERSION = '0.9.0-beta', TOOL_DOI = '10.5281/zenodo.24984840', TOOL_URL = 'https://kmodame.github.io/RNN-KAT/';
 
 function emptyW(I, H) {
   return { I, H, W: [0, 1, 2].map(() => new Float64Array(H * I)), U: [0, 1, 2].map(() => new Float64Array(H * H)),

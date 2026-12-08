@@ -23,3 +23,7 @@ authors:
     family-names: "Odame"
     affiliation: "Dartmouth College"
     orcid: "https://orcid.org/0000-0002-8519-2392"
+identifiers:
+  - type: doi
+    value: "10.5281/zenodo.24984840"
+    description: Concept DOI (all versions)

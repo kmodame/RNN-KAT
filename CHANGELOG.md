@@ -2,7 +2,7 @@
 
 All notable changes to this project are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## [0.9.0-beta] — unreleased
+## [0.9.0-beta] — 2026-12-07
 
 First public release.
 
